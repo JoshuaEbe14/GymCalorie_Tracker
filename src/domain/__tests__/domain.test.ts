@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  evaluateNewAchievements,
+  pickRandomWeightEquivalent,
+} from '../achievements';
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
@@ -559,5 +563,31 @@ describe('Report Analysis Engine (InBody 770 Upload, Expected State & Starter Hi
     expect(hint.showHint).toBe(true);
     expect(hint.isNonExerciser).toBe(true);
     expect(hint.message).toContain('InBody');
+  });
+});
+
+describe('Hevy-Style Cute Weight Equivalent Achievements', () => {
+  it('picks a random weight-matched fun object and can shuffle to a different object', () => {
+    const first = pickRandomWeightEquivalent(6000, undefined, () => 0.2);
+    expect(first.displayHeadline.length).toBeGreaterThan(2);
+    expect(first.emoji.length).toBeGreaterThan(0);
+
+    const shuffled = pickRandomWeightEquivalent(6000, first.objectId, () => 0.8);
+    expect(shuffled.objectId).not.toBe(first.objectId);
+  });
+
+  it('unlocks milestone achievement badges without duplicating existing ones', () => {
+    const badges = evaluateNewAchievements(
+      { sessionVolKg: 6200, lifetimeVolKg: 6200, totalWorkouts: 1 },
+      new Set()
+    );
+    expect(badges.map((b) => b.id)).toContain('ach-first-workout');
+    expect(badges.map((b) => b.id)).toContain('ach-elephant-lifter');
+
+    const secondPass = evaluateNewAchievements(
+      { sessionVolKg: 6200, lifetimeVolKg: 12400, totalWorkouts: 2 },
+      new Set(badges.map((b) => b.id))
+    );
+    expect(secondPass).toHaveLength(0);
   });
 });

@@ -6,11 +6,13 @@ import {
   Dumbbell,
   Plus,
   Settings2,
+  Shuffle,
   Timer,
   Trash2,
   Trophy,
 } from 'lucide-react';
 import { NativeBridge } from '../adapters/nativeBridge';
+import { pickRandomWeightEquivalent } from '../domain/achievements';
 import {
   estimateOneRepMax,
   prescribeFromOneRepMax,
@@ -31,6 +33,10 @@ import type {
 } from '../domain/types';
 import { useApp } from '../services/appStore';
 import { ModalDialog } from './ModalDialog';
+import {
+  WorkoutCelebrationModal,
+  type CelebrationPayload,
+} from './WorkoutCelebrationModal';
 
 const GOAL_PRESETS: Array<{ id: TrainingGoalPreset; label: string; subtitle: string }> = [
   { id: 'LEAN_BULK', label: 'Lean Bulk', subtitle: '72-76% 1RM · Higher volume' },
@@ -95,6 +101,8 @@ export const TrainingView: React.FC = () => {
   const [swapTargetId, setSwapTargetId] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [celebration, setCelebration] = useState<CelebrationPayload | null>(null);
+  const [lifetimeShuffleSeed, setLifetimeShuffleSeed] = useState(0);
 
   // 1RM Estimator Calculator state
   const [calcExerciseId, setCalcExerciseId] = useState('ex-barbell-bench');
@@ -263,14 +271,16 @@ export const TrainingView: React.FC = () => {
         });
     }
 
-    saveCompletedWorkout(
+    const durationMinutes = Math.max(1, Math.round(elapsedSec / 60) || session.estimatedMinutes);
+    const savedRes = saveCompletedWorkout(
       {
         sessionId: session.id,
         sessionLabel: session.label,
         date: todayIso,
         gymId: activeGym.id,
         sets: completedSets,
-        durationMinutes: Math.max(1, Math.round(elapsedSec / 60) || session.estimatedMinutes),
+        durationMinutes,
+        totalVolumeKg: liveStats.totalVolumeKg > 0 ? liveStats.totalVolumeKg : undefined,
       },
       {
         sessionId: session.id,
@@ -284,6 +294,14 @@ export const TrainingView: React.FC = () => {
     setReviewOpen(false);
     setSessionStarted(false);
     setElapsedSec(0);
+    setCelebration({
+      sessionLabel: session.label,
+      totalVolumeKg: savedRes.totalVolumeKg,
+      completedSets: completedSets.length || liveStats.completedSets || session.exercises.length * 3,
+      durationMinutes,
+      weightEquivalent: savedRes.weightEquivalent,
+      newlyUnlockedBadges: savedRes.newlyUnlockedBadges,
+    });
   };
 
   const swapAlternatives = swapTargetId
@@ -713,42 +731,143 @@ export const TrainingView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: WEEKLY MUSCLE VOLUME */}
+      {/* TAB 3: WEEKLY MUSCLE VOLUME & TROPHY SHELF */}
       {tab === 'VOLUME' && (
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Weekly Hard Sets per Muscle</h2>
-              <p className="card-subtitle">
-                Counts both direct and synergist sets across your current split
-              </p>
-            </div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
-              Evidence
-            </button>
-          </div>
-          <div className="grid-2">
-            {ALL_MUSCLE_GROUPS.map((m) => {
-              const sets = plan.weeklySetsPerMuscle[m] ?? 0;
-              const pct = Math.min(100, Math.round((sets / 20) * 100));
-              return (
-                <div key={m} className="macro-bar-row">
-                  <div className="macro-bar-header">
-                    <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
-                      {m.replace(/_/g, ' ')}
-                    </span>
-                    <span className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
-                      <strong style={{ color: 'var(--text)' }}>{sets}</strong> sets/wk
-                    </span>
+        <div className="stack" style={{ gap: '1.1rem' }}>
+          {/* Cute Lifetime Weight Equivalent & Unlocked Badges */}
+          {(() => {
+            const lifetimeKg = state.completedWorkouts.reduce(
+              (acc, w) => acc + (w.totalVolumeKg ?? 0),
+              0
+            );
+            const lifetimeMatch = pickRandomWeightEquivalent(
+              Math.max(1000, lifetimeKg),
+              undefined,
+              () => ((lifetimeShuffleSeed * 0.37 + 0.19) % 1)
+            );
+            return (
+              <section className="card stack">
+                <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                  <div className="row" style={{ gap: '0.85rem' }}>
+                    <div
+                      style={{
+                        width: 58,
+                        height: 58,
+                        borderRadius: '999px',
+                        background: 'var(--surface-subtle)',
+                        display: 'grid',
+                        placeItems: 'center',
+                        fontSize: '1.9rem',
+                        flexShrink: 0,
+                      }}
+                      aria-hidden="true"
+                    >
+                      {lifetimeMatch.emoji}
+                    </div>
+                    <div>
+                      <span className="badge badge-brand">Lifetime Weight Lifted</span>
+                      <h2 className="card-title tabular" style={{ marginTop: '0.2rem' }}>
+                        {lifetimeKg.toLocaleString()} kg ≈ {lifetimeMatch.displayHeadline}
+                      </h2>
+                      <p className="card-subtitle">“{lifetimeMatch.funFact}”</p>
+                    </div>
                   </div>
-                  <div className="macro-bar-track">
-                    <div className="macro-bar-fill" style={{ width: `${pct}%`, background: 'var(--brand)' }} />
-                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLifetimeShuffleSeed((n) => n + 1)}
+                  >
+                    <Shuffle size={14} aria-hidden="true" /> Shuffle
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+
+                {state.unlockedAchievements.length > 0 && (
+                  <div className="row-wrap">
+                    {state.unlockedAchievements.map((badge) => (
+                      <span
+                        key={badge.id}
+                        className="badge badge-success"
+                        title={badge.description}
+                        style={{ padding: '0.32rem 0.7rem', fontSize: '0.78rem' }}
+                      >
+                        <span>{badge.emoji}</span> {badge.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {state.completedWorkouts.length > 0 && (
+                  <div className="stack" style={{ gap: '0.45rem' }}>
+                    <strong style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      Recent Completed Sessions
+                    </strong>
+                    {state.completedWorkouts.slice(0, 4).map((wk) => (
+                      <div
+                        key={wk.id}
+                        className="row-between"
+                        style={{
+                          padding: '0.55rem 0.8rem',
+                          borderRadius: 11,
+                          background: 'var(--surface-subtle)',
+                          fontSize: '0.86rem',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div>
+                          <strong>{wk.sessionLabel}</strong>
+                          <span className="card-subtitle" style={{ marginLeft: '0.5rem' }}>
+                            {wk.date}
+                          </span>
+                        </div>
+                        <span className="tabular" style={{ fontWeight: 700, color: 'var(--brand)' }}>
+                          {(wk.totalVolumeKg ?? 0).toLocaleString()} kg
+                          {wk.weightEquivalent
+                            ? ` · ${wk.weightEquivalent.emoji} ${wk.weightEquivalent.displayHeadline}`
+                            : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Weekly Hard Sets per Muscle</h2>
+                <p className="card-subtitle">
+                  Counts both direct and synergist sets across your current split
+                </p>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
+                Evidence
+              </button>
+            </div>
+            <div className="grid-2">
+              {ALL_MUSCLE_GROUPS.map((m) => {
+                const sets = plan.weeklySetsPerMuscle[m] ?? 0;
+                const pct = Math.min(100, Math.round((sets / 20) * 100));
+                return (
+                  <div key={m} className="macro-bar-row">
+                    <div className="macro-bar-header">
+                      <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+                        {m.replace(/_/g, ' ')}
+                      </span>
+                      <span className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                        <strong style={{ color: 'var(--text)' }}>{sets}</strong> sets/wk
+                      </span>
+                    </div>
+                    <div className="macro-bar-track">
+                      <div className="macro-bar-fill" style={{ width: `${pct}%`, background: 'var(--brand)' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
       )}
 
       {/* Split, Gym, Sports & Injuries Modal (keeps main screen super clean!) */}
@@ -967,6 +1086,12 @@ export const TrainingView: React.FC = () => {
           </button>
         </form>
       </ModalDialog>
+
+      {/* Cute Hevy-Style Post-Workout Weight Equivalent Celebration Modal */}
+      <WorkoutCelebrationModal
+        celebration={celebration}
+        onClose={() => setCelebration(null)}
+      />
     </div>
   );
 };

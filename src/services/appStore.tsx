@@ -1,6 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { OfflineStorageAdapter, triggerFileDownload } from '../adapters/storageAdapter';
 import { VERIFIED_FOOD_CATALOG } from '../adapters/foodDataAdapter';
+import {
+  evaluateNewAchievements,
+  pickRandomWeightEquivalent,
+  type UnlockedAchievement,
+  type WeightEquivalentMatch,
+} from '../domain/achievements';
 import { AICoachService, type CoachDomainContext } from '../domain/aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../domain/bodyMetrics';
 import { EvidenceRegistry } from '../domain/evidenceRegistry';
@@ -75,6 +81,7 @@ export interface PersistedAppState {
   oneRepMaxes: Record<string, number>;
   trainingGoalPreset: TrainingGoalPreset;
   completedWorkouts: CompletedWorkout[];
+  unlockedAchievements: UnlockedAchievement[];
   wearableSamples: WearableSample[];
   smartwatch: SmartwatchConnection;
   reportSuggestions: ReportPlanSuggestion[];
@@ -520,7 +527,42 @@ function buildStarterState(): PersistedAppState {
     trainingPlan,
     oneRepMaxes,
     trainingGoalPreset,
-    completedWorkouts: [],
+    completedWorkouts: [
+      {
+        id: 'wk-starter-1',
+        sessionId: 'session-1',
+        sessionLabel: 'Upper A (Strength Focus)',
+        date: isoDaysAgo(2),
+        gymId: 'gym-commercial',
+        sets: [],
+        durationMinutes: 48,
+        totalVolumeKg: 4680,
+        weightEquivalent: pickRandomWeightEquivalent(4680, undefined, () => 0.45),
+      },
+    ],
+    unlockedAchievements: [
+      {
+        id: 'ach-first-workout',
+        title: 'First Session Logged',
+        emoji: '🎉',
+        description: 'Completed your first tracked workout session.',
+        unlockedAt: isoDaysAgo(2),
+      },
+      {
+        id: 'ach-grand-piano',
+        title: 'Piano Mover',
+        emoji: '🎹',
+        description: 'Lifted at least 1,000 kg in a single workout.',
+        unlockedAt: isoDaysAgo(2),
+      },
+      {
+        id: 'ach-hippo-club',
+        title: 'Hippo Club',
+        emoji: '🦛',
+        description: 'Moved 3,000+ kg in a single session.',
+        unlockedAt: isoDaysAgo(2),
+      },
+    ],
     wearableSamples,
     smartwatch,
     reportSuggestions: [],
@@ -609,7 +651,15 @@ export interface AppContextValue {
   removeActivity: (id: string) => void;
   addInjury: (inj: Omit<InjuryRecord, 'id'>) => void;
   removeInjury: (id: string) => void;
-  saveCompletedWorkout: (workout: Omit<CompletedWorkout, 'id'>, review: WorkoutReview) => ReturnType<typeof WorkoutReviewAnalyzer.analyze>;
+  saveCompletedWorkout: (
+    workout: Omit<CompletedWorkout, 'id'>,
+    review: WorkoutReview
+  ) => {
+    outcome: ReturnType<typeof WorkoutReviewAnalyzer.analyze>;
+    totalVolumeKg: number;
+    weightEquivalent: WeightEquivalentMatch;
+    newlyUnlockedBadges: UnlockedAchievement[];
+  };
   setOneRepMax: (exerciseId: string, oneRepMaxKg: number) => void;
   setTrainingGoalPreset: (preset: TrainingGoalPreset) => void;
   updateSmartwatchSettings: (patch: Partial<SmartwatchConnection>) => void;
@@ -663,6 +713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           trainingGoalPreset: saved.trainingGoalPreset ?? starter.trainingGoalPreset,
           smartwatch: saved.smartwatch ?? starter.smartwatch,
           reportSuggestions: saved.reportSuggestions ?? [],
+          unlockedAchievements: saved.unlockedAchievements ?? starter.unlockedAchievements,
         });
       }
       if (active) setLoaded(true);
@@ -1532,21 +1583,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activeGym.equipment.map((e) => e.type)
       );
 
+      const computedVol = Math.round(
+        workout.totalVolumeKg ??
+          workout.sets
+            .filter((s) => s.setType === 'WORKING')
+            .reduce((acc, s) => acc + s.weightKg * s.reps, 0)
+      );
+      const effectiveVol = computedVol > 0 ? computedVol : 1450;
+      const weightEquivalent = pickRandomWeightEquivalent(effectiveVol);
+
+      const priorLifetimeVol = state.completedWorkouts.reduce(
+        (acc, w) =>
+          acc +
+          (w.totalVolumeKg ??
+            w.sets.reduce((sAcc, s) => sAcc + s.weightKg * s.reps, 0)),
+        0
+      );
+      const existingIds = new Set(state.unlockedAchievements.map((a) => a.id));
+      const newlyUnlockedBadges = evaluateNewAchievements(
+        {
+          sessionVolKg: effectiveVol,
+          lifetimeVolKg: priorLifetimeVol + effectiveVol,
+          totalWorkouts: state.completedWorkouts.length + 1,
+        },
+        existingIds
+      );
+
       const completed: CompletedWorkout = {
         ...workout,
         id: `wk-${Date.now()}`,
+        totalVolumeKg: effectiveVol,
+        weightEquivalent,
         review,
       };
 
       setState((prev) => ({
         ...prev,
         completedWorkouts: [completed, ...prev.completedWorkouts],
+        unlockedAchievements: [...newlyUnlockedBadges, ...prev.unlockedAchievements],
         decisionRecords: [...outcome.decisionRecords, ...prev.decisionRecords],
       }));
-      notify(outcome.messages[0] ?? 'Workout saved.');
-      return outcome;
+      notify(`Workout saved! You lifted ${effectiveVol.toLocaleString()} kg (${weightEquivalent.displayHeadline} ${weightEquivalent.emoji})!`);
+      return { outcome, totalVolumeKg: effectiveVol, weightEquivalent, newlyUnlockedBadges };
     },
-    [state.completedWorkouts, state.profile.id, state.injuries, activeGym.equipment, notify]
+    [state.completedWorkouts, state.unlockedAchievements, state.profile.id, state.injuries, activeGym.equipment, notify]
   );
 
   const setOneRepMax = useCallback(

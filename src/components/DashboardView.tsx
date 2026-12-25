@@ -49,6 +49,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const maxBurn = Math.max(600, ...last7WatchBurn.map((d) => d.value));
 
   const nextSession = state.trainingPlan.sessions[0];
+  const latestWorkout = state.completedWorkouts[0];
   const scanHint = shouldSuggestBaselineScan(
     state.trainingHistory,
     state.completedWorkouts,
@@ -275,6 +276,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           >
             Start Workout
           </button>
+
+          {latestWorkout?.weightEquivalent && (
+            <div
+              className="row"
+              style={{
+                marginTop: '0.75rem',
+                padding: '0.55rem 0.75rem',
+                borderRadius: 11,
+                background: 'color-mix(in srgb, var(--success) 10%, var(--surface-subtle))',
+                fontSize: '0.82rem',
+              }}
+            >
+              <span style={{ fontSize: '1.2rem' }} aria-hidden="true">
+                {latestWorkout.weightEquivalent.emoji}
+              </span>
+              <span>
+                Last session: lifted <strong>{latestWorkout.weightEquivalent.volumeKg.toLocaleString()} kg</strong> — equivalent to{' '}
+                <strong>{latestWorkout.weightEquivalent.displayHeadline}</strong>!
+              </span>
+            </div>
+          )}
         </section>
 
         {/* 7-Day Smartwatch Calorie Burn & Readiness Progress */}

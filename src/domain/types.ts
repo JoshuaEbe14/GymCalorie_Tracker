@@ -493,6 +493,16 @@ export interface CompletedWorkout {
   gymId: string;
   sets: LoggedSet[];
   durationMinutes: number;
+  totalVolumeKg?: number;
+  weightEquivalent?: {
+    objectId: string;
+    emoji: string;
+    objectName: string;
+    count: number;
+    displayHeadline: string;
+    funFact: string;
+    volumeKg: number;
+  };
   review?: WorkoutReview;
 }
 
