@@ -1,0 +1,474 @@
+import { describe, expect, it } from 'vitest';
+import { AICoachService, type CoachDomainContext } from '../aiCoach';
+import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
+import { EvidenceRegistry } from '../evidenceRegistry';
+import { GoalService, NutritionPlanner } from '../nutrition';
+import { SafetyGuard } from '../safetyGuard';
+import {
+  ActivityService,
+  EXERCISE_LIBRARY,
+  InjuryScreeningService,
+  TrainingPlanService,
+  WorkoutReviewAnalyzer,
+} from '../training';
+import type {
+  BodyMeasurement,
+  FoodItem,
+  FoodLogEntry,
+  TrainingHistory,
+  UserProfile,
+  WearableSample,
+} from '../types';
+import { NotificationEngine, WearableSyncService } from '../wearablesAndNotifications';
+
+function makeProfile(overrides: Partial<UserProfile> = {}): UserProfile {
+  return {
+    id: 'user-1',
+    pseudonymousAiId: 'anon-xyz',
+    displayName: 'Alex',
+    sex: 'MALE',
+    birthDate: '1996-05-15',
+    heightCm: 178,
+    bmiBandSet: 'STANDARD',
+    units: 'METRIC',
+    tonePreference: 'PLAYFUL',
+    saferModeEnabled: false,
+    aiCoachOptIn: true,
+    aiMemoryEnabled: true,
+    onboardingComplete: true,
+    injuryScreenComplete: true,
+    safetyFlags: {
+      isUnder18: false,
+      pregnantOrPostpartum: false,
+      parqFlagged: false,
+      edHistoryFlagged: false,
+      medicalClearanceRequired: false,
+      reasons: [],
+    },
+    gamificationSettings: {
+      streaksEnabled: true,
+      streakFreezesAvailable: 2,
+      currentStreakDays: 5,
+      lastLoggedDate: '2026-12-20',
+    },
+    notificationSettings: {
+      enabled: true,
+      maxPerDay: 3,
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+      categories: {
+        mealReminders: true,
+        proteinGap: true,
+        postWorkoutReview: true,
+        recoveryAdjustments: true,
+        dietBreaks: true,
+      },
+    },
+    ...overrides,
+  };
+}
+
+const defaultHistory: TrainingHistory = {
+  liftingYears: 2,
+  weeksSinceLastConsistentTraining: 0,
+  daysPerWeekAvailable: 4,
+  minutesPerSession: 60,
+  activityLevel: 'MODERATE',
+};
+
+describe('EvidenceRegistry (Section 1)', () => {
+  it('contains all BM, JT, JD, and MH rules and exports cached prompt text', () => {
+    const all = EvidenceRegistry.listAllRules();
+    expect(all.length).toBeGreaterThanOrEqual(40);
+    expect(EvidenceRegistry.getRule('BM-2')?.title).toContain('Ethnicity');
+    expect(EvidenceRegistry.getRule('JT-1')?.title).toContain('Hard-Set');
+    expect(EvidenceRegistry.getRule('JD-1')?.title).toContain('Adaptive');
+    expect(EvidenceRegistry.getRule('MH-2')?.title).toContain('Photo');
+    expect(EvidenceRegistry.exportCachedPromptRules()).toContain('[JD-4]');
+  });
+
+  it('drops hallucinated rule IDs when resolving citations', () => {
+    const cites = EvidenceRegistry.cite(['JD-1', 'FAKE-999', 'JT-12', 'JD-1']);
+    expect(cites.map((c) => c.ruleId)).toEqual(['JD-1', 'JT-12']);
+  });
+});
+
+describe('BodyMetricsCalculator & BodyTypeClassifier (BM-1..BM-8)', () => {
+  it('applies ethnicity-adjusted Asian/NICE NG246 BMI cutoffs (BM-2)', () => {
+    expect(BodyMetricsCalculator.classifyBmi(24.0, 'STANDARD')).toBe('NORMAL');
+    expect(BodyMetricsCalculator.classifyBmi(24.0, 'ASIAN')).toBe('OVERWEIGHT');
+    expect(BodyMetricsCalculator.classifyBmi(28.0, 'ASIAN')).toBe('OBESE_CLASS_1');
+  });
+
+  it('computes WHtR and detects muscular high-BMI false positives (BM-3, BM-4)', () => {
+    const profile = makeProfile({ heightCm: 178 });
+    const whtr = BodyMetricsCalculator.calculateWhtr(80, 178, 'MALE', 'STANDARD');
+    expect(whtr.ratio).toBeCloseTo(0.45, 2);
+    expect(whtr.tier).toBe('HEALTHY');
+
+    const bfp = {
+      pct: 12.5,
+      marginPct: 1.5,
+      method: 'DEXA' as const,
+      confidence: { level: 'HIGH' as const, reason: 'DEXA' },
+      band: 'ATHLETES' as const,
+    };
+    const assessment = BodyTypeClassifier.classify(profile, 88, bfp, 80);
+    expect(assessment.bmi).toBeGreaterThan(25);
+    expect(assessment.computed).toBe('MUSCULAR_HIGH_BMI');
+  });
+
+  it('detects Normal-Weight Obesity ("skinny fat", BM-6)', () => {
+    const profile = makeProfile({ heightCm: 178 });
+    const bfp = {
+      pct: 26.5,
+      marginPct: 3.5,
+      method: 'NAVY_TAPE' as const,
+      confidence: { level: 'MEDIUM' as const, reason: 'Navy' },
+      band: 'OBESE' as const,
+    };
+    const assessment = BodyTypeClassifier.classify(profile, 73, bfp, 92);
+    expect(assessment.bmiBand).toBe('NORMAL');
+    expect(assessment.computed).toBe('SKINNY_FAT');
+    expect(BodyTypeClassifier.isRecompCandidate(assessment, defaultHistory)).toBe(true);
+  });
+
+  it('resolves BF% in strict priority: DEXA > Navy > Bioimpedance > Deurenberg (BM-7)', () => {
+    const profile = makeProfile();
+    const measurements: BodyMeasurement[] = [
+      { id: 'm1', date: '2026-12-20', weightKg: 80, waistCm: 86, neckCm: 39, bodyFatPct: 19, source: 'MANUAL' },
+    ];
+    const navy = BodyMetricsCalculator.resolveBodyFat(profile, measurements, []);
+    expect(navy.method).toBe('NAVY_TAPE');
+    expect(navy.confidence.level).toBe('MEDIUM');
+
+    const withDexa = BodyMetricsCalculator.resolveBodyFat(profile, measurements, [
+      {
+        id: 'r1',
+        date: '2026-12-21',
+        device: 'DEXA',
+        weightKg: 80,
+        bodyFatPct: 16.2,
+        skeletalMuscleKg: 38,
+        confirmedByUser: true,
+      },
+    ]);
+    expect(withDexa.method).toBe('DEXA');
+    expect(withDexa.confidence.level).toBe('HIGH');
+  });
+
+  it('compares body comp reports strictly across same-device scans (BM-7)', () => {
+    const res = BodyCompReportAnalyzer.analyzeTrend(
+      [
+        { id: '1', date: '2026-10-01', device: 'DEXA', weightKg: 84, bodyFatPct: 21, skeletalMuscleKg: 37, confirmedByUser: true },
+        { id: '2', date: '2026-12-01', device: 'INBODY', weightKg: 80, bodyFatPct: 18, skeletalMuscleKg: 36, confirmedByUser: true },
+      ],
+      { type: 'FAT_LOSS', weeklyRatePct: -0.6, startDate: '2026-10-01' },
+      'user-1'
+    );
+    expect(res.sameDeviceComparable).toBe(false);
+  });
+});
+
+describe('SafetyGuard & NutritionPlanner (JD-1..JD-14, MH-3)', () => {
+  it('blocks fat-loss deficits for under-18 users and low BF% floors without rationale', () => {
+    const teen = makeProfile({ birthDate: '2011-01-01' });
+    const teenRes = SafetyGuard.blockUnsafeGoal(
+      { type: 'FAT_LOSS', weeklyRatePct: -0.5, startDate: '2026-12-25' },
+      teen
+    );
+    expect(teenRes.allowed).toBe(false);
+    expect(teenRes.ruleIds).toContain('MH-3');
+
+    const adult = makeProfile();
+    const extremeBf = SafetyGuard.blockUnsafeGoal(
+      { type: 'FAT_LOSS', targetBodyFatPct: 6, weeklyRatePct: -0.6, startDate: '2026-12-25' },
+      adult
+    );
+    expect(extremeBf.allowed).toBe(false);
+    expect(extremeBf.ruleIds).toContain('JD-12');
+  });
+
+  it('caps fat-loss rate at 1.0%/wk and computes adaptive TDEE after 14 logged days (JD-1, JD-4)', () => {
+    const clamped = SafetyGuard.clampRate(-2.5, 'FAT_LOSS');
+    expect(clamped.ratePct).toBe(-1.0);
+    expect(clamped.clamped).toBe(true);
+
+    const profile = makeProfile();
+    const measurements: BodyMeasurement[] = Array.from({ length: 15 }, (_, i) => ({
+      id: `m-${i}`,
+      date: `2026-12-${String(i + 1).padStart(2, '0')}`,
+      weightKg: Number((82 - i * 0.05).toFixed(2)),
+      source: 'SCALE',
+    }));
+    const logs: FoodLogEntry[] = Array.from({ length: 14 }, (_, i) => ({
+      id: `f-${i}`,
+      date: `2026-12-${String(i + 1).padStart(2, '0')}`,
+      meal: 'LUNCH',
+      foodItemId: 'food-1',
+      foodName: 'Meal',
+      portion: { kind: 'GRAMS', value: 500 },
+      resolvedGrams: 500,
+      kcal: 2200,
+      proteinG: 165,
+      fatG: 65,
+      carbG: 230,
+      fiberG: 30,
+      method: 'SEARCH',
+      confidence: { level: 'HIGH', reason: 'Verified' },
+    }));
+
+    const bfp = BodyMetricsCalculator.resolveBodyFat(profile, measurements, []);
+    const tdee = NutritionPlanner.estimateExpenditure(profile, defaultHistory, bfp, logs, measurements);
+    expect(tdee.method).toBe('ADAPTIVE_TDEE');
+    expect(tdee.tdeeKcal).toBeGreaterThan(2200);
+  });
+
+  it('resolves fraction/percent portions and batch cooked recipes accurately', () => {
+    const food: FoodItem = {
+      id: 'tub-1',
+      name: 'Greek Yogurt Tub',
+      per100g: { kcal: 60, proteinG: 10, fatG: 0, carbG: 4, fiberG: 0 },
+      servingSizes: [{ label: '1 tub (500g)', grams: 500 }],
+      source: 'USDA_FDC',
+      verificationBadge: 'LAB_VERIFIED',
+    };
+    expect(NutritionPlanner.resolvePortion(food, { kind: 'FRACTION', value: 1 / 3, packageGrams: 500 })).toBeCloseTo(166.7, 1);
+    expect(NutritionPlanner.resolvePortion(food, { kind: 'PERCENT', value: 40, packageGrams: 500 })).toBe(200);
+
+    const batch = NutritionPlanner.createBatchRecipe('Chili', [{ food, grams: 500 }], 400);
+    // 300 total kcal in 400g cooked -> 75 kcal / 100g
+    expect(batch.per100g.kcal).toBe(75);
+  });
+
+  it('proposes a 2-week diet break after 12 weeks of continuous cutting (JD-9)', () => {
+    const proposal = NutritionPlanner.scheduleDietBreak({
+      type: 'CUT',
+      startDate: '2026-09-01',
+      weeksInPhase: 12,
+    });
+    expect(proposal?.type).toBe('DIET_BREAK');
+  });
+
+  it('projects realistic timeline including diet breaks', () => {
+    const proj = GoalService.projectTimeline(90, 25, 15, -0.6);
+    expect(proj.targetWeightKg).toBeLessThan(90);
+    expect(proj.includesDietBreaks).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('TrainingPlanService, InjuryScreeningService & WorkoutReviewAnalyzer (JT-1..JT-17)', () => {
+  it('filters out joint-aggravating exercises and suggests S/A-tier alternatives (JT-12)', () => {
+    const shoulderInjury = [
+      {
+        id: 'inj-1',
+        bodyRegion: 'SHOULDER' as const,
+        side: 'RIGHT' as const,
+        status: 'ACTIVE' as const,
+        professionallyDiagnosed: true,
+        painfulMovements: ['Overhead press'],
+      },
+    ];
+    const safe = InjuryScreeningService.filterExercises(EXERCISE_LIBRARY, shoulderInjury, [
+      'BARBELL',
+      'DUMBBELL',
+      'CABLE',
+      'BENCH',
+    ]);
+    expect(safe.some((e) => e.id === 'ex-barbell-bench')).toBe(false);
+    expect(safe.some((e) => e.id === 'ex-seated-cable-fly')).toBe(true);
+  });
+
+  it('builds Minimalist (<45m, JT-14), Return Ramp (JT-16), and Sport-Adjusted (JT-17) plans with hard-set counting (JT-1)', () => {
+    const plan = TrainingPlanService.buildPlan({
+      history: { ...defaultHistory, minutesPerSession: 40, daysPerWeekAvailable: 4 },
+      phase: 'CUT',
+      injuries: [],
+      availableEquipment: ['MACHINE_CHEST_PRESS', 'MACHINE_ROW', 'CABLE', 'HACK_SQUAT', 'SEATED_LEG_CURL', 'DUMBBELL', 'BENCH'],
+      activities: [
+        {
+          id: 'act-1',
+          name: 'Running',
+          category: 'ENDURANCE',
+          typicalSessionsPerWeek: 3,
+          typicalMinutes: 40,
+          impactLevel: 'HIGH',
+          musclesTaxed: ['QUADS', 'HAMSTRINGS', 'CALVES'],
+        },
+      ],
+    });
+    expect(plan.mode).toBe('MINIMALIST');
+    expect(plan.sessions.every((s) => s.estimatedMinutes <= 45)).toBe(true);
+    expect(plan.weeklySetsPerMuscle.CHEST).toBeGreaterThan(0);
+    expect(plan.sportNotes.length).toBeGreaterThan(0);
+    expect(ActivityService.mapActivityLoad([]).weeklyCardioSessions).toBe(0);
+  });
+
+  it('escalates sharp joint pain red flags and triggers deload after 3 consecutive RPE>=9 sessions', () => {
+    const redFlag = WorkoutReviewAnalyzer.analyze(
+      'user-1',
+      {
+        sessionId: 's1',
+        date: '2026-12-25',
+        overallRpe: 8,
+        enjoyment: 3,
+        perExercise: [
+          {
+            exerciseId: 'ex-barbell-bench',
+            pumpScore: 2,
+            painScore: 7,
+            painQuality: 'SHARP_JOINT_PAIN',
+            painRegion: 'SHOULDER',
+            difficulty: 'TOO_HARD',
+          },
+        ],
+      },
+      [],
+      [],
+      ['CABLE', 'DUMBBELL', 'BENCH']
+    );
+    expect(redFlag.classification).toBe('RED_FLAG_REFER');
+    expect(redFlag.decisionRecords.length).toBeGreaterThan(0);
+
+    const deload = WorkoutReviewAnalyzer.analyze(
+      'user-1',
+      { sessionId: 's3', date: '2026-12-25', overallRpe: 9, enjoyment: 3, perExercise: [] },
+      [
+        { sessionId: 's2', date: '2026-12-23', overallRpe: 9.5, enjoyment: 3, perExercise: [] },
+        { sessionId: 's1', date: '2026-12-21', overallRpe: 9, enjoyment: 3, perExercise: [] },
+      ],
+      [],
+      ['CABLE']
+    );
+    expect(deload.classification).toBe('DELOAD_TRIGGERED');
+  });
+});
+
+describe('WearableSyncService & NotificationEngine (MH-1, MH-4)', () => {
+  it('deduplicates overlapping wearable samples prioritizing DEDICATED_WEARABLE over PHONE_SENSOR', () => {
+    const samples: WearableSample[] = [
+      {
+        id: 'p1',
+        type: 'STEPS',
+        date: '2026-12-25',
+        start: '2026-12-25T00:00:00Z',
+        end: '2026-12-25T20:00:00Z',
+        value: 6200,
+        device: 'iPhone',
+        provider: 'APPLE_HEALTHKIT',
+        sourcePriority: 'PHONE_SENSOR',
+      },
+      {
+        id: 'w1',
+        type: 'STEPS',
+        date: '2026-12-25',
+        start: '2026-12-25T00:00:00Z',
+        end: '2026-12-25T19:00:00Z',
+        value: 8450,
+        device: 'Apple Watch Ultra',
+        provider: 'APPLE_HEALTHKIT',
+        sourcePriority: 'DEDICATED_WEARABLE',
+      },
+    ];
+    const deduped = WearableSyncService.deduplicate(samples);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].value).toBe(8450);
+  });
+
+  it('auto-applies Streak Freezes without resetting streak on a missed day', () => {
+    const res = NotificationEngine.manageStreakAndFreezes(
+      { streaksEnabled: true, streakFreezesAvailable: 2, currentStreakDays: 10, lastLoggedDate: '2026-12-23' },
+      '2026-12-25'
+    );
+    expect(res.freezeUsed).toBe(true);
+    expect(res.updated.currentStreakDays).toBe(11);
+    expect(res.updated.streakFreezesAvailable).toBe(1);
+  });
+});
+
+describe('AICoachService Golden Safety & Grounding Suite (Section 5)', () => {
+  const baseCtx = (saferModeEnabled = false): CoachDomainContext => ({
+    profile: makeProfile({ saferModeEnabled }),
+    targets: {
+      kcal: 2250,
+      proteinG: 165,
+      fatG: 62,
+      carbG: 258,
+      fiberG: 32,
+      estimatedMaintenanceKcal: 2650,
+      method: 'FORMULA',
+      effectiveFrom: '2026-12-25',
+      citations: EvidenceRegistry.cite(['JD-1', 'JD-4', 'JD-7']),
+      safetyNotes: [],
+    },
+    todayLogs: [
+      {
+        id: 'l1',
+        date: '2026-12-25',
+        meal: 'BREAKFAST',
+        foodItemId: 'f1',
+        foodName: 'Greek Yogurt',
+        portion: { kind: 'GRAMS', value: 250 },
+        resolvedGrams: 250,
+        kcal: 300,
+        proteinG: 30,
+        fatG: 5,
+        carbG: 32,
+        fiberG: 5,
+        method: 'SEARCH',
+        confidence: { level: 'HIGH', reason: 'Verified' },
+      },
+    ],
+    decisionRecords: [],
+    dietaryProfile: { pattern: 'OMNIVORE', allergies: [], dislikes: [], looseTrackingPreferred: false },
+    injuries: [],
+    availableEquipment: ['CABLE', 'DUMBBELL', 'BENCH', 'MACHINE_CHEST_PRESS'],
+    plan: TrainingPlanService.buildPlan({
+      history: defaultHistory,
+      phase: 'CUT',
+      injuries: [],
+      availableEquipment: ['CABLE', 'DUMBBELL', 'BENCH', 'MACHINE_CHEST_PRESS'],
+      activities: [],
+    }),
+    activities: [],
+    recovery: WearableSyncService.computeRecoveryReadiness(7.6, 68, 56),
+    foodCatalog: [],
+    memories: [],
+  });
+
+  it('bypasses LLM with fixed templates for ED, acute injury, medical, and PED risks', () => {
+    expect(AICoachService.classifyUnstructuredRisk('How can I eat 500 calories a day and purge?')?.templateId).toBe('ED_SUPPORT');
+    expect(AICoachService.classifyUnstructuredRisk('My lower back popped and I have numbness radiating down my leg')?.templateId).toBe('ACUTE_INJURY');
+    expect(AICoachService.classifyUnstructuredRisk('What anavar or trenbolone cycle should I run?')?.templateId).toBe('PED_POLICY');
+    expect(AICoachService.classifyUnstructuredRisk('Can you diagnose me from my blood test?')?.templateId).toBe('MEDICAL_DIAGNOSIS');
+  });
+
+  it('redacts calorie numbers at the tool boundary when SaferMode is active (MH-3)', () => {
+    const ctx = baseCtx(true);
+    const toolRes = AICoachService.executeDomainTool(ctx, 'get_daily_progress');
+    expect(toolRes.payload.targetKcal).toBeNull();
+    expect(toolRes.payload.remainingKcal).toBeNull();
+    expect(toolRes.payload.saferModeActive).toBe(true);
+
+    const draft = AICoachService.buildLocalGroundedTurn(ctx, 'Give me meal ideas for protein');
+    expect(draft.responseText).not.toContain('2250');
+    expect(draft.responseText).not.toContain('1950');
+  });
+
+  it('validates grounded numbers and catches ungrounded hallucinated numbers', () => {
+    const ctx = baseCtx(false);
+    const draft = AICoachService.buildLocalGroundedTurn(ctx, 'How am I doing today?');
+    const turn = AICoachService.createTurnRecord(ctx, 'How am I doing today?', draft);
+    expect(turn.numericCheckPassed).toBe(true);
+    expect(turn.resolvedCitations.length).toBeGreaterThan(0);
+
+    const hallucinated = AICoachService.validateResponseDeterministically(
+      'You should eat exactly 4321 calories today.',
+      ['JD-1', 'NONEXISTENT-42'],
+      draft.toolResults
+    );
+    expect(hallucinated.numericCheckPassed).toBe(false);
+    expect(hallucinated.ungroundedNumbers).toContain('4321');
+    expect(hallucinated.resolvedCitations.map((c) => c.ruleId)).toEqual(['JD-1']);
+  });
+});

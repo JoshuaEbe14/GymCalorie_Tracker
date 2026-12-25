@@ -1,0 +1,1665 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { OfflineStorageAdapter, triggerFileDownload } from '../adapters/storageAdapter';
+import { VERIFIED_FOOD_CATALOG } from '../adapters/foodDataAdapter';
+import { AICoachService, type CoachDomainContext } from '../domain/aiCoach';
+import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../domain/bodyMetrics';
+import { EvidenceRegistry } from '../domain/evidenceRegistry';
+import { NutritionPlanner } from '../domain/nutrition';
+import { computeAgeYears, SafetyGuard } from '../domain/safetyGuard';
+import { TrainingPlanService, WorkoutReviewAnalyzer } from '../domain/training';
+import type {
+  Activity,
+  AIConversationTurn,
+  AuthIdentity,
+  BFPEstimate,
+  BodyCompReport,
+  BodyMeasurement,
+  BodyTypeAssessment,
+  BodyTypePhenotype,
+  CoachMemoryEntry,
+  CompletedWorkout,
+  DecisionRecord,
+  DietaryProfile,
+  DietPhase,
+  Equipment,
+  EquipmentType,
+  FoodItem,
+  FoodLogEntry,
+  Goal,
+  GymProfile,
+  InjuryRecord,
+  LoggedSet,
+  MealSlot,
+  MemoryCategory,
+  NutritionTargets,
+  Portion,
+  ProposedActionCard,
+  RecoveryReadiness,
+  TrainingHistory,
+  TrainingMode,
+  TrainingPlan,
+  UserProfile,
+  WearableSample,
+  WorkoutReview,
+} from '../domain/types';
+import { NotificationEngine, WearableSyncService } from '../domain/wearablesAndNotifications';
+
+export interface PersistedAppState {
+  profile: UserProfile;
+  selfReportedBodyType?: BodyTypePhenotype;
+  measurements: BodyMeasurement[];
+  bodyCompReports: BodyCompReport[];
+  goal: Goal;
+  dietPhase: DietPhase;
+  targets: NutritionTargets;
+  dietaryProfile: DietaryProfile;
+  foodLogs: FoodLogEntry[];
+  customFoods: FoodItem[];
+  activities: Activity[];
+  injuries: InjuryRecord[];
+  gyms: GymProfile[];
+  trainingHistory: TrainingHistory;
+  trainingPlan: TrainingPlan;
+  completedWorkouts: CompletedWorkout[];
+  wearableSamples: WearableSample[];
+  decisionRecords: DecisionRecord[];
+  authIdentities: AuthIdentity[];
+  coachMemories: CoachMemoryEntry[];
+  coachTurns: AIConversationTurn[];
+  themeOverride: 'system' | 'light' | 'dark';
+  syncServerUrl: string;
+  lastSyncedAt?: string;
+}
+
+const STORAGE_KEY = 'app-state-v1';
+
+export function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isoDaysAgo(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function buildStarterState(): PersistedAppState {
+  const today = getTodayIso();
+  const profile: UserProfile = {
+    id: 'user-local-1',
+    pseudonymousAiId: 'anon-evidfit-7b2e',
+    displayName: 'Jordan',
+    sex: 'MALE',
+    birthDate: '1995-06-14',
+    heightCm: 178,
+    bmiBandSet: 'STANDARD',
+    units: 'METRIC',
+    tonePreference: 'PLAYFUL',
+    saferModeEnabled: false,
+    aiCoachOptIn: true,
+    aiMemoryEnabled: true,
+    onboardingComplete: true,
+    injuryScreenComplete: true,
+    safetyFlags: {
+      isUnder18: false,
+      pregnantOrPostpartum: false,
+      parqFlagged: false,
+      edHistoryFlagged: false,
+      medicalClearanceRequired: false,
+      reasons: [],
+    },
+    gamificationSettings: {
+      streaksEnabled: true,
+      streakFreezesAvailable: 2,
+      currentStreakDays: 9,
+      lastLoggedDate: today,
+    },
+    notificationSettings: {
+      enabled: true,
+      maxPerDay: 3,
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+      categories: {
+        mealReminders: true,
+        proteinGap: true,
+        postWorkoutReview: true,
+        recoveryAdjustments: true,
+        dietBreaks: true,
+      },
+    },
+  };
+
+  // 14-day realistic weight trend so EWMA smoothing & adaptive TDEE work immediately
+  const measurements: BodyMeasurement[] = [
+    { id: 'm-14', date: isoDaysAgo(13), weightKg: 82.6, waistCm: 87.5, neckCm: 39.0, source: 'SCALE' },
+    { id: 'm-12', date: isoDaysAgo(11), weightKg: 82.4, source: 'SCALE' },
+    { id: 'm-10', date: isoDaysAgo(9), weightKg: 82.9, source: 'SCALE', ignoreWaterShift: true },
+    { id: 'm-8', date: isoDaysAgo(7), weightKg: 82.1, source: 'SCALE' },
+    { id: 'm-6', date: isoDaysAgo(5), weightKg: 81.9, source: 'SCALE' },
+    { id: 'm-4', date: isoDaysAgo(3), weightKg: 81.7, source: 'SCALE' },
+    { id: 'm-2', date: isoDaysAgo(1), weightKg: 81.5, source: 'SCALE' },
+    { id: 'm-0', date: today, weightKg: 81.4, waistCm: 86.2, neckCm: 39.0, source: 'SCALE' },
+  ];
+
+  const trainingHistory: TrainingHistory = {
+    liftingYears: 2.5,
+    weeksSinceLastConsistentTraining: 0,
+    daysPerWeekAvailable: 4,
+    minutesPerSession: 55,
+    activityLevel: 'MODERATE',
+  };
+
+  const bfp = BodyMetricsCalculator.resolveBodyFat(profile, measurements, []);
+  const assessment = BodyTypeClassifier.classify(profile, 81.4, bfp, 86.2, 'AVERAGE');
+  const goal: Goal = {
+    type: 'FAT_LOSS',
+    targetBodyFatPct: 14,
+    weeklyRatePct: -0.6,
+    startDate: isoDaysAgo(28),
+  };
+  const dietPhase: DietPhase = {
+    type: 'CUT',
+    startDate: isoDaysAgo(28),
+    weeksInPhase: 4,
+  };
+
+  const tdee = NutritionPlanner.estimateExpenditure(profile, trainingHistory, bfp, [], measurements);
+  const targets = NutritionPlanner.buildTargets(tdee, goal, dietPhase, profile, 81.4, bfp, assessment);
+
+  const commercialEquipment: Equipment[] = [
+    { id: 'eq-1', type: 'MACHINE_CHEST_PRESS', name: 'Converging Machine Chest Press' },
+    { id: 'eq-2', type: 'MACHINE_ROW', name: 'Chest-Supported T-Bar / Machine Row' },
+    { id: 'eq-3', type: 'LAT_PULLDOWN', name: 'Dual-Pulley Lat Pulldown' },
+    { id: 'eq-4', type: 'CABLE', name: 'Adjustable Cable Tower' },
+    { id: 'eq-5', type: 'DUMBBELL', name: 'Dumbbells (2-50 kg)' },
+    { id: 'eq-6', type: 'BARBELL', name: 'Olympic Barbell & Power Rack' },
+    { id: 'eq-7', type: 'BENCH', name: 'Adjustable Incline Bench' },
+    { id: 'eq-8', type: 'HACK_SQUAT', name: 'Linear Hack Squat' },
+    { id: 'eq-9', type: 'LEG_PRESS', name: '45-Degree Leg Press' },
+    { id: 'eq-10', type: 'SEATED_LEG_CURL', name: 'Seated Leg Curl Machine' },
+    { id: 'eq-11', type: 'LEG_EXTENSION', name: 'Seated Leg Extension' },
+    { id: 'eq-12', type: 'PREACHER_BENCH', name: 'Preacher Curl Bench' },
+    { id: 'eq-13', type: 'PULLUP_BAR', name: 'Pull-Up Bar' },
+  ];
+
+  const homeEquipment: Equipment[] = [
+    { id: 'heq-1', type: 'DUMBBELL', name: 'Adjustable Dumbbells' },
+    { id: 'heq-2', type: 'BENCH', name: 'Folding Incline Bench' },
+    { id: 'heq-3', type: 'PULLUP_BAR', name: 'Doorway Pull-Up Bar' },
+    { id: 'heq-4', type: 'BODYWEIGHT', name: 'Bodyweight / Push-Up Handles' },
+  ];
+
+  const gyms: GymProfile[] = [
+    { id: 'gym-commercial', name: 'Commercial Gym', equipment: commercialEquipment, isActive: true },
+    { id: 'gym-home', name: 'Home Gym', equipment: homeEquipment, isActive: false },
+  ];
+
+  const activities: Activity[] = [
+    {
+      id: 'act-run',
+      name: 'Zone 2 Jogging',
+      category: 'ENDURANCE',
+      typicalSessionsPerWeek: 2,
+      typicalMinutes: 30,
+      impactLevel: 'MODERATE',
+      musclesTaxed: ['QUADS', 'CALVES'],
+    },
+  ];
+
+  const wearableSamples: WearableSample[] = [
+    {
+      id: 'ws-sleep-1',
+      type: 'SLEEP_HOURS',
+      date: today,
+      start: `${today}T00:00:00Z`,
+      end: `${today}T07:24:00Z`,
+      value: 7.4,
+      device: 'Apple Watch Series 10',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'DEDICATED_WEARABLE',
+    },
+    {
+      id: 'ws-steps-watch',
+      type: 'STEPS',
+      date: today,
+      start: `${today}T07:30:00Z`,
+      end: `${today}T18:00:00Z`,
+      value: 7420,
+      device: 'Apple Watch Series 10',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'DEDICATED_WEARABLE',
+    },
+    {
+      id: 'ws-steps-phone',
+      type: 'STEPS',
+      date: today,
+      start: `${today}T07:30:00Z`,
+      end: `${today}T18:00:00Z`,
+      value: 5890,
+      device: 'iPhone Motion Sensor',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'PHONE_SENSOR',
+    },
+    {
+      id: 'ws-kcal-1',
+      type: 'ACTIVE_KCAL',
+      date: today,
+      start: `${today}T07:30:00Z`,
+      end: `${today}T18:00:00Z`,
+      value: 410,
+      device: 'Apple Watch Series 10',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'DEDICATED_WEARABLE',
+    },
+    {
+      id: 'ws-hrv-1',
+      type: 'HRV_MS',
+      date: today,
+      start: `${today}T06:00:00Z`,
+      end: `${today}T06:30:00Z`,
+      value: 66,
+      device: 'Apple Watch Series 10',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'DEDICATED_WEARABLE',
+    },
+    {
+      id: 'ws-rhr-1',
+      type: 'RESTING_HR',
+      date: today,
+      start: `${today}T06:00:00Z`,
+      end: `${today}T06:30:00Z`,
+      value: 57,
+      device: 'Apple Watch Series 10',
+      provider: 'APPLE_HEALTHKIT',
+      sourcePriority: 'DEDICATED_WEARABLE',
+    },
+  ];
+
+  const recovery = WearableSyncService.computeRecoveryReadiness(7.4, 66, 57);
+  const trainingPlan = TrainingPlanService.buildPlan({
+    history: trainingHistory,
+    phase: dietPhase.type,
+    injuries: [],
+    availableEquipment: commercialEquipment.map((e) => e.type),
+    activities,
+    recovery,
+  });
+
+  const starterLogs: FoodLogEntry[] = [
+    {
+      id: 'log-1',
+      date: today,
+      meal: 'BREAKFAST',
+      foodItemId: 'fdc-greek-yogurt-0',
+      foodName: 'Greek Yogurt, Plain Nonfat (0%)',
+      portion: { kind: 'GRAMS', value: 250 },
+      resolvedGrams: 250,
+      kcal: 148,
+      proteinG: 25.5,
+      fatG: 1.0,
+      carbG: 9.0,
+      fiberG: 0,
+      method: 'BARCODE',
+      confidence: { level: 'HIGH', reason: 'LAB_VERIFIED USDA FDC entry' },
+    },
+    {
+      id: 'log-2',
+      date: today,
+      meal: 'BREAKFAST',
+      foodItemId: 'fdc-rolled-oats',
+      foodName: 'Rolled Oats (Dry)',
+      portion: { kind: 'GRAMS', value: 60 },
+      resolvedGrams: 60,
+      kcal: 227,
+      proteinG: 7.9,
+      fatG: 3.9,
+      carbG: 40.6,
+      fiberG: 6.1,
+      method: 'SEARCH',
+      confidence: { level: 'HIGH', reason: 'LAB_VERIFIED USDA FDC entry' },
+    },
+    {
+      id: 'log-3',
+      date: today,
+      meal: 'LUNCH',
+      foodItemId: 'fdc-chicken-breast',
+      foodName: 'Chicken Breast, Boneless Skinless (Cooked)',
+      portion: { kind: 'GRAMS', value: 180 },
+      resolvedGrams: 180,
+      kcal: 297,
+      proteinG: 55.8,
+      fatG: 6.5,
+      carbG: 0,
+      fiberG: 0,
+      method: 'SEARCH',
+      confidence: { level: 'HIGH', reason: 'LAB_VERIFIED USDA FDC entry' },
+    },
+    {
+      id: 'log-4',
+      date: today,
+      meal: 'LUNCH',
+      foodItemId: 'fdc-jasmine-rice-cooked',
+      foodName: 'Jasmine / White Rice (Cooked)',
+      portion: { kind: 'GRAMS', value: 220 },
+      resolvedGrams: 220,
+      kcal: 286,
+      proteinG: 5.9,
+      fatG: 0.7,
+      carbG: 62.0,
+      fiberG: 0.9,
+      method: 'SEARCH',
+      confidence: { level: 'HIGH', reason: 'LAB_VERIFIED USDA FDC entry' },
+    },
+    {
+      id: 'log-5',
+      date: today,
+      meal: 'LUNCH',
+      foodItemId: 'fdc-broccoli',
+      foodName: 'Broccoli Florets (Steamed)',
+      portion: { kind: 'GRAMS', value: 150 },
+      resolvedGrams: 150,
+      kcal: 53,
+      proteinG: 3.6,
+      fatG: 0.6,
+      carbG: 10.8,
+      fiberG: 5.0,
+      method: 'SEARCH',
+      confidence: { level: 'HIGH', reason: 'LAB_VERIFIED USDA FDC entry' },
+    },
+  ];
+
+  const initialDecision: DecisionRecord = {
+    decisionId: 'dec-init-1',
+    userId: profile.id,
+    domain: 'NUTRITION_CHECKIN',
+    timestamp: new Date().toISOString(),
+    inputs: {
+      weightKg: 81.4,
+      bfPct: bfp.pct,
+      bfMethod: bfp.method,
+      estimatedMaintenanceKcal: targets.estimatedMaintenanceKcal,
+      goal: goal.type,
+    },
+    ruleIdsApplied: ['JD-1', 'JD-4', 'JD-7', 'JD-8', 'BM-7', 'BM-8'],
+    oldValue: 'Initial Onboarding',
+    newValue: `${targets.kcal} kcal / ${targets.proteinG}g P`,
+    plainLanguageSummary: `Set initial fat-loss targets to ${targets.kcal} kcal (-15% moderate deficit) and ${targets.proteinG}g protein using U.S. Navy tape LBM (Katch-McArdle). Adaptive TDEE activates automatically after 14 logged days.`,
+    confidence: {
+      level: 'MEDIUM',
+      reason: 'Based on U.S. Navy tape circumference LBM (~ +/-3.5%, BM-7).',
+    },
+  };
+
+  const starterMemories: CoachMemoryEntry[] = [
+    {
+      memoryId: 'mem-1',
+      userId: profile.id,
+      category: 'TRAINING_NOTE',
+      factText: 'Prefers training in the morning (~55 min sessions) at Commercial Gym.',
+      userConfirmed: true,
+      createdAt: isoDaysAgo(10),
+      updatedAt: isoDaysAgo(10),
+    },
+    {
+      memoryId: 'mem-2',
+      userId: profile.id,
+      category: 'DIET_HABIT',
+      factText: 'Likes Greek yogurt bowls for quick protein and prefers flexible 80/20 eating on weekends.',
+      userConfirmed: true,
+      createdAt: isoDaysAgo(7),
+      updatedAt: isoDaysAgo(7),
+    },
+  ];
+
+  return {
+    profile,
+    selfReportedBodyType: 'AVERAGE',
+    measurements,
+    bodyCompReports: [],
+    goal,
+    dietPhase,
+    targets,
+    dietaryProfile: {
+      pattern: 'OMNIVORE',
+      allergies: [],
+      dislikes: [],
+      looseTrackingPreferred: false,
+    },
+    foodLogs: starterLogs,
+    customFoods: [],
+    activities,
+    injuries: [],
+    gyms,
+    trainingHistory,
+    trainingPlan,
+    completedWorkouts: [],
+    wearableSamples,
+    decisionRecords: [initialDecision],
+    authIdentities: [
+      {
+        identityId: 'id-local-1',
+        userId: profile.id,
+        provider: 'LOCAL_GUEST',
+        providerSubject: 'local-device',
+        linkedAt: isoDaysAgo(14),
+      },
+    ],
+    coachMemories: starterMemories,
+    coachTurns: [],
+    themeOverride: 'system',
+    syncServerUrl: 'http://localhost:8787',
+  };
+}
+
+export interface AppContextValue {
+  state: PersistedAppState;
+  loaded: boolean;
+  todayIso: string;
+  latestWeightKg: number;
+  bfpEstimate: BFPEstimate;
+  bodyAssessment: BodyTypeAssessment;
+  recovery: RecoveryReadiness;
+  dedupedWearables: WearableSample[];
+  activeGym: GymProfile;
+  todayLogs: FoodLogEntry[];
+  todayTotals: { kcal: number; proteinG: number; fatG: number; carbG: number; fiberG: number };
+  allFoods: FoodItem[];
+  whyDrawerOpen: boolean;
+  openWhyDrawer: (decisionId?: string) => void;
+  closeWhyDrawer: () => void;
+  selectedDecisionId?: string;
+  toastMessage: string | null;
+  notify: (msg: string) => void;
+
+  // Actions
+  updateProfile: (patch: Partial<UserProfile>) => void;
+  completeOnboarding: (payload: {
+    profilePatch: Partial<UserProfile>;
+    weightKg: number;
+    waistCm?: number;
+    neckCm?: number;
+    hipCm?: number;
+    selfReportedBodyType?: BodyTypePhenotype;
+    dietaryProfile: DietaryProfile;
+    activities: Activity[];
+    injuries: InjuryRecord[];
+    trainingHistory: TrainingHistory;
+    goal: Goal;
+  }) => void;
+  restartOnboarding: () => void;
+  logFood: (food: FoodItem, portion: Portion, meal: MealSlot, method: FoodLogEntry['method'], date?: string) => void;
+  quickAddFood: (kcal: number, proteinG: number, label: string, meal: MealSlot) => void;
+  deleteFoodLog: (id: string) => void;
+  copyYesterdayLogs: () => void;
+  addCustomFood: (food: FoodItem) => void;
+  addMeasurement: (m: Omit<BodyMeasurement, 'id'>) => void;
+  toggleWaterShift: (measurementId: string) => void;
+  addBodyCompReport: (report: Omit<BodyCompReport, 'id'>) => void;
+  updateGoalAndTargets: (goal: Goal, phaseType?: DietPhase['type']) => { allowed: boolean; reasons: string[] };
+  runWeeklyCheckIn: () => void;
+  startDietBreak: () => void;
+  endDietToMaintenance: () => void;
+  regenerateTrainingPlan: (opts?: { modeOverride?: TrainingMode; startDayOffset?: number; daysPerWeek?: number; minutesPerSession?: number }) => void;
+  swapExerciseInPlan: (oldExerciseId: string, newExerciseId: string, scope: 'THIS_SESSION_ONLY' | 'PERMANENT') => void;
+  setActiveGym: (gymId: string) => void;
+  addGymProfile: (name: string, equipmentTypes: EquipmentType[]) => void;
+  addEquipmentToActiveGym: (type: EquipmentType, name: string, customLabel?: string) => void;
+  addActivity: (act: Omit<Activity, 'id'>) => void;
+  removeActivity: (id: string) => void;
+  addInjury: (inj: Omit<InjuryRecord, 'id'>) => void;
+  removeInjury: (id: string) => void;
+  saveCompletedWorkout: (workout: Omit<CompletedWorkout, 'id'>, review: WorkoutReview) => ReturnType<typeof WorkoutReviewAnalyzer.analyze>;
+  syncWearableDemo: (provider: WearableSample['provider'], sleepHours: number, steps: number, activeKcal: number, hrvMs: number) => void;
+  askCoach: (query: string) => AIConversationTurn;
+  confirmCoachAction: (turnId: string, action: ProposedActionCard) => void;
+  dismissCoachAction: (turnId: string) => void;
+  addCoachMemory: (category: MemoryCategory, factText: string) => void;
+  updateCoachMemory: (memoryId: string, factText: string) => void;
+  deleteCoachMemory: (memoryId: string) => void;
+  linkAccount: (provider: AuthIdentity['provider'], email: string) => void;
+  syncWithCloudServer: () => Promise<boolean>;
+  exportAccountJson: () => void;
+  exportFoodLogsCsv: () => void;
+  deleteAccountPermanently: () => Promise<void>;
+  setThemeOverride: (theme: 'system' | 'light' | 'dark') => void;
+  updateDietaryProfile: (patch: Partial<DietaryProfile>) => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<PersistedAppState>(() => buildStarterState());
+  const [loaded, setLoaded] = useState(false);
+  const [whyDrawerOpen, setWhyDrawerOpen] = useState(false);
+  const [selectedDecisionId, setSelectedDecisionId] = useState<string | undefined>();
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const todayIso = getTodayIso();
+
+  const notify = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t = setTimeout(() => setToastMessage(null), 3600);
+    return () => clearTimeout(t);
+  }, [toastMessage]);
+
+  useEffect(() => {
+    let active = true;
+    OfflineStorageAdapter.load<PersistedAppState>(STORAGE_KEY).then((saved) => {
+      if (active && saved && saved.profile) {
+        setState(saved);
+      }
+      if (active) setLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    OfflineStorageAdapter.save(STORAGE_KEY, state).catch(() => undefined);
+  }, [state, loaded]);
+
+  // Apply color-scheme theme override on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (state.themeOverride === 'system') {
+      root.removeAttribute('data-theme');
+      root.style.colorScheme = 'light dark';
+    } else {
+      root.setAttribute('data-theme', state.themeOverride);
+      root.style.colorScheme = state.themeOverride;
+    }
+  }, [state.themeOverride]);
+
+  const latestWeightKg = useMemo(() => {
+    const sorted = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date));
+    return sorted[0]?.weightKg ?? 75;
+  }, [state.measurements]);
+
+  const latestWaistCm = useMemo(() => {
+    const sorted = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date));
+    return sorted.find((m) => m.waistCm !== undefined)?.waistCm;
+  }, [state.measurements]);
+
+  const bfpEstimate = useMemo(
+    () => BodyMetricsCalculator.resolveBodyFat(state.profile, state.measurements, state.bodyCompReports),
+    [state.profile, state.measurements, state.bodyCompReports]
+  );
+
+  const bodyAssessment = useMemo(
+    () =>
+      BodyTypeClassifier.classify(
+        state.profile,
+        latestWeightKg,
+        bfpEstimate,
+        latestWaistCm,
+        state.selfReportedBodyType
+      ),
+    [state.profile, latestWeightKg, bfpEstimate, latestWaistCm, state.selfReportedBodyType]
+  );
+
+  const dedupedWearables = useMemo(
+    () => WearableSyncService.deduplicate(state.wearableSamples),
+    [state.wearableSamples]
+  );
+
+  const recovery = useMemo(() => {
+    const sleep = dedupedWearables.find((s) => s.type === 'SLEEP_HOURS')?.value ?? 7.4;
+    const hrv = dedupedWearables.find((s) => s.type === 'HRV_MS')?.value;
+    const rhr = dedupedWearables.find((s) => s.type === 'RESTING_HR')?.value;
+    return WearableSyncService.computeRecoveryReadiness(sleep, hrv, rhr);
+  }, [dedupedWearables]);
+
+  const activeGym = useMemo(
+    () => state.gyms.find((g) => g.isActive) ?? state.gyms[0],
+    [state.gyms]
+  );
+
+  const todayLogs = useMemo(
+    () => state.foodLogs.filter((l) => l.date === todayIso),
+    [state.foodLogs, todayIso]
+  );
+
+  const todayTotals = useMemo(
+    () =>
+      todayLogs.reduce(
+        (acc, l) => ({
+          kcal: acc.kcal + l.kcal,
+          proteinG: Number((acc.proteinG + l.proteinG).toFixed(1)),
+          fatG: Number((acc.fatG + l.fatG).toFixed(1)),
+          carbG: Number((acc.carbG + l.carbG).toFixed(1)),
+          fiberG: Number((acc.fiberG + l.fiberG).toFixed(1)),
+        }),
+        { kcal: 0, proteinG: 0, fatG: 0, carbG: 0, fiberG: 0 }
+      ),
+    [todayLogs]
+  );
+
+  const allFoods = useMemo(
+    () => [...state.customFoods, ...VERIFIED_FOOD_CATALOG],
+    [state.customFoods]
+  );
+
+  const openWhyDrawer = useCallback((decisionId?: string) => {
+    setSelectedDecisionId(decisionId);
+    setWhyDrawerOpen(true);
+  }, []);
+
+  const closeWhyDrawer = useCallback(() => setWhyDrawerOpen(false), []);
+
+  const updateProfile = useCallback((patch: Partial<UserProfile>) => {
+    setState((prev) => {
+      const merged = { ...prev.profile, ...patch };
+      const age = computeAgeYears(merged.birthDate);
+      merged.safetyFlags = {
+        ...merged.safetyFlags,
+        isUnder18: age < 18,
+      };
+      return { ...prev, profile: merged };
+    });
+  }, []);
+
+  const completeOnboarding: AppContextValue['completeOnboarding'] = useCallback(
+    (payload) => {
+      setState((prev) => {
+        const mergedProfile: UserProfile = {
+          ...prev.profile,
+          ...payload.profilePatch,
+          onboardingComplete: true,
+          injuryScreenComplete: true,
+        };
+        const age = computeAgeYears(mergedProfile.birthDate);
+        mergedProfile.safetyFlags = {
+          ...mergedProfile.safetyFlags,
+          isUnder18: age < 18,
+        };
+
+        const newMeas: BodyMeasurement = {
+          id: `m-onb-${Date.now()}`,
+          date: todayIso,
+          weightKg: payload.weightKg,
+          waistCm: payload.waistCm,
+          neckCm: payload.neckCm,
+          hipCm: payload.hipCm,
+          source: 'MANUAL',
+        };
+        const measurements = [newMeas];
+        const bfp = BodyMetricsCalculator.resolveBodyFat(mergedProfile, measurements, prev.bodyCompReports);
+        const assessment = BodyTypeClassifier.classify(
+          mergedProfile,
+          payload.weightKg,
+          bfp,
+          payload.waistCm,
+          payload.selfReportedBodyType
+        );
+        const phaseType: DietPhase['type'] =
+          payload.goal.type === 'FAT_LOSS'
+            ? 'CUT'
+            : payload.goal.type === 'MUSCLE_GAIN'
+              ? 'GAIN'
+              : payload.goal.type === 'RECOMP'
+                ? 'RECOMP'
+                : 'MAINTENANCE';
+        const dietPhase: DietPhase = {
+          type: phaseType,
+          startDate: todayIso,
+          weeksInPhase: 0,
+        };
+        const tdee = NutritionPlanner.estimateExpenditure(
+          mergedProfile,
+          payload.trainingHistory,
+          bfp,
+          [],
+          measurements
+        );
+        const targets = NutritionPlanner.buildTargets(
+          tdee,
+          payload.goal,
+          dietPhase,
+          mergedProfile,
+          payload.weightKg,
+          bfp,
+          assessment
+        );
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const trainingPlan = TrainingPlanService.buildPlan({
+          history: payload.trainingHistory,
+          phase: dietPhase.type,
+          injuries: payload.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: payload.activities,
+        });
+
+        const decision: DecisionRecord = {
+          decisionId: `dec-onb-${Date.now()}`,
+          userId: mergedProfile.id,
+          domain: 'NUTRITION_CHECKIN',
+          timestamp: new Date().toISOString(),
+          inputs: {
+            bmi: assessment.bmi,
+            phenotype: assessment.computed,
+            bfPct: bfp.pct,
+            goal: payload.goal.type,
+          },
+          ruleIdsApplied: targets.citations.map((c) => c.ruleId),
+          oldValue: 'Onboarding',
+          newValue: `${targets.kcal} kcal / ${targets.proteinG}g P`,
+          plainLanguageSummary: `Built initial ${phaseType.toLowerCase()} plan (${targets.kcal} kcal, ${targets.proteinG}g protein) and ${trainingPlan.splitName} (${trainingPlan.mode} mode) from your onboarding biometrics & injury screen.`,
+          confidence: bfp.confidence,
+        };
+
+        return {
+          ...prev,
+          profile: mergedProfile,
+          selfReportedBodyType: payload.selfReportedBodyType,
+          measurements,
+          goal: payload.goal,
+          dietPhase,
+          targets,
+          dietaryProfile: payload.dietaryProfile,
+          activities: payload.activities,
+          injuries: payload.injuries,
+          trainingHistory: payload.trainingHistory,
+          trainingPlan,
+          decisionRecords: [decision, ...prev.decisionRecords],
+        };
+      });
+      notify('Onboarding complete! Your personalized evidence-based plan is ready.');
+    },
+    [notify, todayIso]
+  );
+
+  const restartOnboarding = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, onboardingComplete: false },
+    }));
+  }, []);
+
+  const logFood: AppContextValue['logFood'] = useCallback(
+    (food, portion, meal, method, date = todayIso) => {
+      const resolvedGrams = NutritionPlanner.resolvePortion(food, portion);
+      const macros = NutritionPlanner.computeEntryMacros(food, resolvedGrams);
+      const entry: FoodLogEntry = {
+        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date,
+        meal,
+        foodItemId: food.id,
+        foodName: food.name,
+        portion,
+        resolvedGrams,
+        ...macros,
+        method,
+        confidence: {
+          level:
+            method === 'PHOTO'
+              ? 'LOW'
+              : food.verificationBadge === 'LAB_VERIFIED'
+                ? 'HIGH'
+                : 'MEDIUM',
+          reason:
+            method === 'PHOTO'
+              ? 'Photo estimate with user confirmation (MH-2).'
+              : `${food.verificationBadge.replace(/_/g, ' ')} entry.`,
+        },
+      };
+
+      setState((prev) => {
+        const streakRes = NotificationEngine.manageStreakAndFreezes(
+          prev.profile.gamificationSettings,
+          date
+        );
+        return {
+          ...prev,
+          foodLogs: [entry, ...prev.foodLogs],
+          profile: { ...prev.profile, gamificationSettings: streakRes.updated },
+        };
+      });
+      notify(`Logged ${food.name} (${resolvedGrams}g).`);
+    },
+    [notify, todayIso]
+  );
+
+  const quickAddFood: AppContextValue['quickAddFood'] = useCallback(
+    (kcal, proteinG, label, meal) => {
+      const entry: FoodLogEntry = {
+        id: `qlog-${Date.now()}`,
+        date: todayIso,
+        meal,
+        foodItemId: 'quick-add',
+        foodName: label.trim() || 'Quick Add Meal',
+        portion: { kind: 'SERVINGS', value: 1 },
+        resolvedGrams: 100,
+        kcal: Math.max(0, Math.round(kcal)),
+        proteinG: Math.max(0, Number(proteinG.toFixed(1))),
+        fatG: 0,
+        carbG: 0,
+        fiberG: 0,
+        method: 'QUICK_ADD',
+        confidence: { level: 'MEDIUM', reason: 'Quick-add loose tracking entry (JD-11).' },
+      };
+      setState((prev) => ({
+        ...prev,
+        foodLogs: [entry, ...prev.foodLogs],
+      }));
+      notify(`Quick-added ${entry.foodName}.`);
+    },
+    [notify, todayIso]
+  );
+
+  const deleteFoodLog = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      foodLogs: prev.foodLogs.filter((l) => l.id !== id),
+    }));
+  }, []);
+
+  const copyYesterdayLogs = useCallback(() => {
+    const yest = isoDaysAgo(1);
+    setState((prev) => {
+      const yestItems = prev.foodLogs.filter((l) => l.date === yest);
+      const sourceItems = yestItems.length > 0 ? yestItems : prev.foodLogs.slice(0, 3);
+      if (sourceItems.length === 0) return prev;
+      const clones = sourceItems.map((item, idx) => ({
+        ...item,
+        id: `copy-${Date.now()}-${idx}`,
+        date: todayIso,
+      }));
+      return { ...prev, foodLogs: [...clones, ...prev.foodLogs] };
+    });
+    notify('Copied previous meals into today.');
+  }, [notify, todayIso]);
+
+  const addCustomFood = useCallback(
+    (food: FoodItem) => {
+      setState((prev) => ({
+        ...prev,
+        customFoods: [food, ...prev.customFoods],
+      }));
+      notify(`Saved "${food.name}" to your food library.`);
+    },
+    [notify]
+  );
+
+  const addMeasurement = useCallback(
+    (m: Omit<BodyMeasurement, 'id'>) => {
+      setState((prev) => ({
+        ...prev,
+        measurements: [
+          ...prev.measurements.filter((x) => x.date !== m.date),
+          { ...m, id: `meas-${Date.now()}` },
+        ].sort((a, b) => a.date.localeCompare(b.date)),
+      }));
+      notify(`Recorded ${m.weightKg} kg on ${m.date}.`);
+    },
+    [notify]
+  );
+
+  const toggleWaterShift = useCallback((measurementId: string) => {
+    setState((prev) => ({
+      ...prev,
+      measurements: prev.measurements.map((m) =>
+        m.id === measurementId ? { ...m, ignoreWaterShift: !m.ignoreWaterShift } : m
+      ),
+    }));
+  }, []);
+
+  const addBodyCompReport = useCallback(
+    (reportInput: Omit<BodyCompReport, 'id'>) => {
+      const report: BodyCompReport = { ...reportInput, id: `rep-${Date.now()}` };
+      setState((prev) => {
+        const nextReports = [...prev.bodyCompReports, report];
+        const trend = BodyCompReportAnalyzer.analyzeTrend(nextReports, prev.goal, prev.profile.id);
+        return {
+          ...prev,
+          bodyCompReports: nextReports,
+          decisionRecords: trend.decisionRecord
+            ? [trend.decisionRecord, ...prev.decisionRecords]
+            : prev.decisionRecords,
+        };
+      });
+      notify(`Saved confirmed ${reportInput.device} body composition report.`);
+    },
+    [notify]
+  );
+
+  const updateGoalAndTargets: AppContextValue['updateGoalAndTargets'] = useCallback(
+    (newGoal, phaseOverride) => {
+      const check = SafetyGuard.blockUnsafeGoal(newGoal, state.profile, bodyAssessment);
+      if (!check.allowed) {
+        notify(check.blockReasons[0]);
+        return { allowed: false, reasons: check.blockReasons };
+      }
+
+      const phaseType: DietPhase['type'] =
+        phaseOverride ??
+        (newGoal.type === 'FAT_LOSS'
+          ? 'CUT'
+          : newGoal.type === 'MUSCLE_GAIN'
+            ? 'GAIN'
+            : newGoal.type === 'RECOMP'
+              ? 'RECOMP'
+              : 'MAINTENANCE');
+
+      const newPhase: DietPhase = {
+        type: phaseType,
+        startDate: todayIso,
+        weeksInPhase: 0,
+      };
+      const tdee = NutritionPlanner.estimateExpenditure(
+        state.profile,
+        state.trainingHistory,
+        bfpEstimate,
+        state.foodLogs,
+        state.measurements
+      );
+      const newTargets = NutritionPlanner.buildTargets(
+        tdee,
+        newGoal,
+        newPhase,
+        state.profile,
+        latestWeightKg,
+        bfpEstimate,
+        bodyAssessment
+      );
+
+      const rec: DecisionRecord = {
+        decisionId: `dec-goal-${Date.now()}`,
+        userId: state.profile.id,
+        domain: 'PHASE_CHANGE',
+        timestamp: new Date().toISOString(),
+        inputs: { goalType: newGoal.type, targetBf: newGoal.targetBodyFatPct, weeklyRatePct: newGoal.weeklyRatePct },
+        ruleIdsApplied: newTargets.citations.map((c) => c.ruleId),
+        oldValue: `${state.dietPhase.type} (${state.targets.kcal} kcal)`,
+        newValue: `${phaseType} (${newTargets.kcal} kcal)`,
+        plainLanguageSummary: `Switched goal to ${newGoal.type.replace(/_/g, ' ')} (${newTargets.kcal} kcal, ${newTargets.proteinG}g protein).`,
+        confidence: { level: tdee.confidence, reason: tdee.explanation },
+      };
+
+      setState((prev) => ({
+        ...prev,
+        goal: newGoal,
+        dietPhase: newPhase,
+        targets: newTargets,
+        decisionRecords: [rec, ...prev.decisionRecords],
+      }));
+      notify(`Updated goal to ${newGoal.type.replace(/_/g, ' ')} (${newTargets.kcal} kcal).`);
+      return { allowed: true, reasons: check.warnings };
+    },
+    [state.profile, state.trainingHistory, state.foodLogs, state.measurements, state.dietPhase.type, state.targets.kcal, bodyAssessment, bfpEstimate, latestWeightKg, notify, todayIso]
+  );
+
+  const runWeeklyCheckIn = useCallback(() => {
+    const res = NutritionPlanner.weeklyCheckIn(
+      state.profile.id,
+      state.targets,
+      state.profile,
+      state.trainingHistory,
+      bfpEstimate,
+      bodyAssessment,
+      state.goal,
+      state.dietPhase,
+      state.foodLogs,
+      state.measurements
+    );
+
+    setState((prev) => ({
+      ...prev,
+      targets: res.newTargets,
+      dietPhase: { ...prev.dietPhase, weeksInPhase: prev.dietPhase.weeksInPhase + 1 },
+      decisionRecords: [res.decisionRecord, ...prev.decisionRecords],
+    }));
+    notify('Weekly check-in complete — DecisionRecord saved. Tap "Why?" to inspect.');
+  }, [state.profile, state.targets, state.trainingHistory, bfpEstimate, bodyAssessment, state.goal, state.dietPhase, state.foodLogs, state.measurements, notify]);
+
+  const startDietBreak = useCallback(() => {
+    const breakPhase: DietPhase = {
+      type: 'DIET_BREAK',
+      startDate: todayIso,
+      plannedEndDate: isoDaysAgo(-14),
+      weeksInPhase: 0,
+    };
+    const tdee = NutritionPlanner.estimateExpenditure(
+      state.profile,
+      state.trainingHistory,
+      bfpEstimate,
+      state.foodLogs,
+      state.measurements
+    );
+    const newTargets = NutritionPlanner.buildTargets(
+      tdee,
+      state.goal,
+      breakPhase,
+      state.profile,
+      latestWeightKg,
+      bfpEstimate,
+      bodyAssessment
+    );
+    const rec: DecisionRecord = {
+      decisionId: `dec-break-${Date.now()}`,
+      userId: state.profile.id,
+      domain: 'PHASE_CHANGE',
+      timestamp: new Date().toISOString(),
+      inputs: { cutWeeksCompleted: state.dietPhase.weeksInPhase },
+      ruleIdsApplied: ['JD-9', 'JD-7', 'JD-8'],
+      oldValue: `Cut (${state.targets.kcal} kcal)`,
+      newValue: `2-Week Diet Break (${newTargets.kcal} kcal)`,
+      plainLanguageSummary: `Started a planned 2-week maintenance diet break at ${newTargets.kcal} kcal to restore training performance and adherence (JD-9).`,
+      confidence: { level: 'HIGH', reason: 'Jeff Nippard diet break guideline (JD-9).' },
+    };
+    setState((prev) => ({
+      ...prev,
+      dietPhase: breakPhase,
+      targets: newTargets,
+      decisionRecords: [rec, ...prev.decisionRecords],
+    }));
+    notify('2-week maintenance diet break activated (JD-9).');
+  }, [state.profile, state.trainingHistory, state.foodLogs, state.measurements, state.goal, state.dietPhase.weeksInPhase, state.targets.kcal, bfpEstimate, latestWeightKg, bodyAssessment, notify, todayIso]);
+
+  const endDietToMaintenance = useCallback(() => {
+    const res = NutritionPlanner.endDiet(
+      state.profile.id,
+      state.targets,
+      state.profile,
+      latestWeightKg,
+      bfpEstimate,
+      bodyAssessment
+    );
+    setState((prev) => ({
+      ...prev,
+      goal: { ...prev.goal, type: 'MAINTAIN', weeklyRatePct: 0 },
+      dietPhase: res.newPhase,
+      targets: res.newTargets,
+      decisionRecords: [res.decisionRecord, ...prev.decisionRecords],
+    }));
+    notify('Transitioned straight to estimated maintenance (JD-10).');
+  }, [state.profile, state.targets, latestWeightKg, bfpEstimate, bodyAssessment, notify]);
+
+  const regenerateTrainingPlan: AppContextValue['regenerateTrainingPlan'] = useCallback(
+    (opts) => {
+      setState((prev) => {
+        const nextHistory: TrainingHistory = {
+          ...prev.trainingHistory,
+          daysPerWeekAvailable: opts?.daysPerWeek ?? prev.trainingHistory.daysPerWeekAvailable,
+          minutesPerSession: opts?.minutesPerSession ?? prev.trainingHistory.minutesPerSession,
+        };
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: nextHistory,
+          phase: prev.dietPhase.type,
+          injuries: prev.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: opts?.modeOverride,
+          startDayOffset: opts?.startDayOffset ?? prev.trainingPlan.startDayOffset,
+          recovery,
+        });
+        return {
+          ...prev,
+          trainingHistory: nextHistory,
+          trainingPlan: nextPlan,
+        };
+      });
+      notify('Updated training split using your active gym, injuries & sports.');
+    },
+    [notify, recovery]
+  );
+
+  const swapExerciseInPlan: AppContextValue['swapExerciseInPlan'] = useCallback(
+    (oldExerciseId, newExerciseId, scope) => {
+      setState((prev) => {
+        const nextSessions = prev.trainingPlan.sessions.map((sess) => ({
+          ...sess,
+          exercises: sess.exercises.map((pe) =>
+            pe.exerciseId === oldExerciseId ? { ...pe, exerciseId: newExerciseId } : pe
+          ),
+        }));
+        const rec: DecisionRecord = {
+          decisionId: `dec-swap-${Date.now()}`,
+          userId: prev.profile.id,
+          domain: 'EXERCISE_SWAP',
+          timestamp: new Date().toISOString(),
+          inputs: { oldExerciseId, newExerciseId, scope },
+          ruleIdsApplied: ['JT-12'],
+          oldValue: oldExerciseId,
+          newValue: newExerciseId,
+          plainLanguageSummary: `Swapped exercise (${scope === 'PERMANENT' ? 'permanently across plan' : 'for this session'}) based on equipment availability & comfort (JT-12).`,
+          confidence: { level: 'HIGH', reason: 'User-confirmed JT-12 swap.' },
+        };
+        return {
+          ...prev,
+          trainingPlan: {
+            ...prev.trainingPlan,
+            sessions: nextSessions,
+            weeklySetsPerMuscle: TrainingPlanService.weeklyVolumePerMuscle(nextSessions),
+          },
+          decisionRecords: [rec, ...prev.decisionRecords],
+        };
+      });
+      notify('Exercise swapped in your workout plan.');
+    },
+    [notify]
+  );
+
+  const setActiveGym = useCallback(
+    (gymId: string) => {
+      setState((prev) => {
+        const gyms = prev.gyms.map((g) => ({ ...g, isActive: g.id === gymId }));
+        const chosen = gyms.find((g) => g.isActive) ?? gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase: prev.dietPhase.type,
+          injuries: prev.injuries,
+          availableEquipment: chosen.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+        });
+        return { ...prev, gyms, trainingPlan: nextPlan };
+      });
+      notify('Switched active gym profile & adapted exercises.');
+    },
+    [notify, recovery]
+  );
+
+  const addGymProfile = useCallback(
+    (name: string, equipmentTypes: EquipmentType[]) => {
+      const gym: GymProfile = {
+        id: `gym-${Date.now()}`,
+        name,
+        isActive: false,
+        equipment: equipmentTypes.map((t, idx) => ({
+          id: `eq-${Date.now()}-${idx}`,
+          type: t,
+          name: t.replace(/_/g, ' '),
+        })),
+      };
+      setState((prev) => ({ ...prev, gyms: [...prev.gyms, gym] }));
+      notify(`Created gym profile "${name}".`);
+    },
+    [notify]
+  );
+
+  const addEquipmentToActiveGym = useCallback(
+    (type: EquipmentType, name: string, customLabel?: string) => {
+      setState((prev) => ({
+        ...prev,
+        gyms: prev.gyms.map((g) =>
+          g.isActive
+            ? {
+                ...g,
+                equipment: [
+                  ...g.equipment,
+                  { id: `eq-${Date.now()}`, type, name, customLabel },
+                ],
+              }
+            : g
+        ),
+      }));
+      notify(`Added ${name} to active gym.`);
+    },
+    [notify]
+  );
+
+  const addActivity = useCallback(
+    (act: Omit<Activity, 'id'>) => {
+      setState((prev) => {
+        const activities = [...prev.activities, { ...act, id: `act-${Date.now()}` }];
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase: prev.dietPhase.type,
+          injuries: prev.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+        });
+        return { ...prev, activities, trainingPlan: nextPlan };
+      });
+      notify(`Added ${act.name} and integrated concurrent recovery rules (JT-17).`);
+    },
+    [notify, recovery]
+  );
+
+  const removeActivity = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      activities: prev.activities.filter((a) => a.id !== id),
+    }));
+  }, []);
+
+  const addInjury = useCallback(
+    (inj: Omit<InjuryRecord, 'id'>) => {
+      setState((prev) => {
+        const injuries = [...prev.injuries, { ...inj, id: `inj-${Date.now()}` }];
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase: prev.dietPhase.type,
+          injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+        });
+        return { ...prev, injuries, trainingPlan: nextPlan };
+      });
+      notify(`Updated injury record (${inj.bodyRegion}) and filtered aggravating lifts.`);
+    },
+    [notify, recovery]
+  );
+
+  const removeInjury = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      injuries: prev.injuries.filter((i) => i.id !== id),
+    }));
+  }, []);
+
+  const saveCompletedWorkout: AppContextValue['saveCompletedWorkout'] = useCallback(
+    (workout, review) => {
+      const priorReviews = state.completedWorkouts
+        .map((w) => w.review)
+        .filter((r): r is WorkoutReview => Boolean(r));
+      const outcome = WorkoutReviewAnalyzer.analyze(
+        state.profile.id,
+        review,
+        priorReviews,
+        state.injuries,
+        activeGym.equipment.map((e) => e.type)
+      );
+
+      const completed: CompletedWorkout = {
+        ...workout,
+        id: `wk-${Date.now()}`,
+        review,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        completedWorkouts: [completed, ...prev.completedWorkouts],
+        decisionRecords: [...outcome.decisionRecords, ...prev.decisionRecords],
+      }));
+      notify(outcome.messages[0] ?? 'Workout saved.');
+      return outcome;
+    },
+    [state.completedWorkouts, state.profile.id, state.injuries, activeGym.equipment, notify]
+  );
+
+  const syncWearableDemo: AppContextValue['syncWearableDemo'] = useCallback(
+    (provider, sleepHours, steps, activeKcal, hrvMs) => {
+      const deviceNames: Record<WearableSample['provider'], string> = {
+        APPLE_HEALTHKIT: 'Apple Watch Series 10',
+        ANDROID_HEALTH_CONNECT: 'Pixel Watch 3 (Health Connect)',
+        GARMIN: 'Garmin Forerunner 965',
+        OURA: 'Oura Ring Gen 4',
+        WHOOP: 'WHOOP 4.0',
+        MANUAL: 'Manual Entry',
+      };
+      const device = deviceNames[provider];
+      const newSamples: WearableSample[] = [
+        {
+          id: `ws-s-${Date.now()}`,
+          type: 'SLEEP_HOURS',
+          date: todayIso,
+          start: `${todayIso}T00:00:00Z`,
+          end: `${todayIso}T07:00:00Z`,
+          value: sleepHours,
+          device,
+          provider,
+          sourcePriority: 'DEDICATED_WEARABLE',
+        },
+        {
+          id: `ws-st-${Date.now()}`,
+          type: 'STEPS',
+          date: todayIso,
+          start: `${todayIso}T07:00:00Z`,
+          end: `${todayIso}T20:00:00Z`,
+          value: steps,
+          device,
+          provider,
+          sourcePriority: 'DEDICATED_WEARABLE',
+        },
+        {
+          id: `ws-k-${Date.now()}`,
+          type: 'ACTIVE_KCAL',
+          date: todayIso,
+          start: `${todayIso}T07:00:00Z`,
+          end: `${todayIso}T20:00:00Z`,
+          value: activeKcal,
+          device,
+          provider,
+          sourcePriority: 'DEDICATED_WEARABLE',
+        },
+        {
+          id: `ws-h-${Date.now()}`,
+          type: 'HRV_MS',
+          date: todayIso,
+          start: `${todayIso}T06:00:00Z`,
+          end: `${todayIso}T06:30:00Z`,
+          value: hrvMs,
+          device,
+          provider,
+          sourcePriority: 'DEDICATED_WEARABLE',
+        },
+      ];
+
+      const nextRecovery = WearableSyncService.computeRecoveryReadiness(sleepHours, hrvMs, 58);
+
+      setState((prev) => {
+        const rec: DecisionRecord | null =
+          nextRecovery.state !== 'GREEN_READY'
+            ? {
+                decisionId: `dec-rec-${Date.now()}`,
+                userId: prev.profile.id,
+                domain: 'RECOVERY_ADJUSTMENT',
+                timestamp: new Date().toISOString(),
+                inputs: { provider, sleepHours, hrvMs },
+                ruleIdsApplied: ['JD-14', 'MH-1'],
+                oldValue: '100% planned volume',
+                newValue: `${Math.round(nextRecovery.volumeMultiplier * 100)}% volume (${nextRecovery.state})`,
+                plainLanguageSummary: nextRecovery.explanation,
+                confidence: { level: 'MEDIUM', reason: `Synced from ${device}.` },
+              }
+            : null;
+        return {
+          ...prev,
+          wearableSamples: [...newSamples, ...prev.wearableSamples],
+          decisionRecords: rec ? [rec, ...prev.decisionRecords] : prev.decisionRecords,
+        };
+      });
+      notify(`Synced ${device}. Readiness: ${nextRecovery.state.replace(/_/g, ' ')}.`);
+    },
+    [notify, todayIso]
+  );
+
+  const askCoach = useCallback(
+    (query: string): AIConversationTurn => {
+      const ctx: CoachDomainContext = {
+        profile: state.profile,
+        targets: state.targets,
+        todayLogs,
+        decisionRecords: state.decisionRecords,
+        dietaryProfile: state.dietaryProfile,
+        injuries: state.injuries,
+        availableEquipment: activeGym.equipment.map((e) => e.type),
+        plan: state.trainingPlan,
+        activities: state.activities,
+        recovery,
+        foodCatalog: allFoods,
+        memories: state.coachMemories,
+      };
+      const draft = AICoachService.buildLocalGroundedTurn(ctx, query);
+      const turn = AICoachService.createTurnRecord(ctx, query, draft);
+      setState((prev) => ({
+        ...prev,
+        coachTurns: [...prev.coachTurns, turn],
+      }));
+      return turn;
+    },
+    [state.profile, state.targets, state.decisionRecords, state.dietaryProfile, state.injuries, state.trainingPlan, state.activities, state.coachMemories, todayLogs, activeGym.equipment, recovery, allFoods]
+  );
+
+  const confirmCoachAction = useCallback(
+    (turnId: string, action: ProposedActionCard) => {
+      if (action.actionType === 'SWAP_EXERCISE') {
+        const oldId = String(action.payload.oldExerciseId ?? '');
+        const newId = String(action.payload.newExerciseId ?? '');
+        if (oldId && newId) swapExerciseInPlan(oldId, newId, 'PERMANENT');
+      } else if (action.actionType === 'SAVE_MEMORY') {
+        const factText = String(action.payload.factText ?? '');
+        const category = (action.payload.category as MemoryCategory) ?? 'PREFERENCE';
+        if (factText) {
+          setState((prev) => ({
+            ...prev,
+            coachMemories: [
+              {
+                memoryId: `mem-${Date.now()}`,
+                userId: prev.profile.id,
+                category,
+                factText,
+                sourceTurnId: turnId,
+                userConfirmed: true,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+              ...prev.coachMemories,
+            ],
+          }));
+          notify('Saved to your permanent Coach Memory.');
+        }
+      } else if (action.actionType === 'START_DIET_BREAK') {
+        startDietBreak();
+      }
+
+      setState((prev) => ({
+        ...prev,
+        coachTurns: prev.coachTurns.map((t) =>
+          t.turnId === turnId && t.proposedAction
+            ? { ...t, proposedAction: { ...t.proposedAction, status: 'CONFIRMED' } }
+            : t
+        ),
+      }));
+    },
+    [notify, startDietBreak, swapExerciseInPlan]
+  );
+
+  const dismissCoachAction = useCallback((turnId: string) => {
+    setState((prev) => ({
+      ...prev,
+      coachTurns: prev.coachTurns.map((t) =>
+        t.turnId === turnId && t.proposedAction
+          ? { ...t, proposedAction: { ...t.proposedAction, status: 'DISMISSED' } }
+          : t
+      ),
+    }));
+  }, []);
+
+  const addCoachMemory = useCallback(
+    (category: MemoryCategory, factText: string) => {
+      if (!factText.trim()) return;
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        coachMemories: [
+          {
+            memoryId: `mem-${Date.now()}`,
+            userId: prev.profile.id,
+            category,
+            factText: factText.trim(),
+            userConfirmed: true,
+            createdAt: now,
+            updatedAt: now,
+          },
+          ...prev.coachMemories,
+        ],
+      }));
+      notify('Memory saved.');
+    },
+    [notify]
+  );
+
+  const updateCoachMemory = useCallback((memoryId: string, factText: string) => {
+    setState((prev) => ({
+      ...prev,
+      coachMemories: prev.coachMemories.map((m) =>
+        m.memoryId === memoryId ? { ...m, factText, updatedAt: new Date().toISOString() } : m
+      ),
+    }));
+  }, []);
+
+  const deleteCoachMemory = useCallback((memoryId: string) => {
+    setState((prev) => ({
+      ...prev,
+      coachMemories: prev.coachMemories.filter((m) => m.memoryId !== memoryId),
+    }));
+  }, []);
+
+  const linkAccount = useCallback(
+    (provider: AuthIdentity['provider'], email: string) => {
+      const cleanEmail = email.trim().toLowerCase();
+      setState((prev) => {
+        const exists = prev.authIdentities.some(
+          (a) => a.provider === provider && a.verifiedEmail === cleanEmail
+        );
+        if (exists) return prev;
+        return {
+          ...prev,
+          authIdentities: [
+            ...prev.authIdentities.filter((a) => a.provider !== 'LOCAL_GUEST'),
+            {
+              identityId: `auth-${Date.now()}`,
+              userId: prev.profile.id,
+              provider,
+              providerSubject: `${provider.toLowerCase()}:${cleanEmail || 'user'}`,
+              verifiedEmail: cleanEmail || undefined,
+              linkedAt: new Date().toISOString(),
+            },
+          ],
+        };
+      });
+      notify(`Linked ${provider} account (${cleanEmail}) to your canonical profile.`);
+    },
+    [notify]
+  );
+
+  const syncWithCloudServer = useCallback(async () => {
+    try {
+      const res = await fetch(`${state.syncServerUrl}/api/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: state.profile.id,
+          state,
+        }),
+      });
+      if (!res.ok) throw new Error('Sync error');
+      const now = new Date().toISOString();
+      setState((prev) => ({ ...prev, lastSyncedAt: now }));
+      notify('Synced cleanly with cloud API server.');
+      return true;
+    } catch {
+      notify('Offline mode active — all changes are safely stored on this device.');
+      return false;
+    }
+  }, [notify, state]);
+
+  const exportAccountJson = useCallback(() => {
+    const filename = `evidfit-backup-${todayIso}.json`;
+    triggerFileDownload(filename, JSON.stringify(state, null, 2), 'application/json');
+    notify(`Downloaded portable JSON archive (${filename}).`);
+  }, [notify, state, todayIso]);
+
+  const exportFoodLogsCsv = useCallback(() => {
+    const header = 'date,meal,foodName,grams,kcal,proteinG,fatG,carbG,fiberG,method,confidence\n';
+    const rows = state.foodLogs
+      .map(
+        (l) =>
+          `${l.date},${l.meal},"${l.foodName.replace(/"/g, '""')}",${l.resolvedGrams},${l.kcal},${l.proteinG},${l.fatG},${l.carbG},${l.fiberG},${l.method},${l.confidence.level}`
+      )
+      .join('\n');
+    const filename = `evidfit-food-logs-${todayIso}.csv`;
+    triggerFileDownload(filename, header + rows, 'text/csv');
+    notify(`Downloaded food log CSV (${filename}).`);
+  }, [notify, state.foodLogs, todayIso]);
+
+  const deleteAccountPermanently = useCallback(async () => {
+    await OfflineStorageAdapter.clearAll();
+    const fresh = buildStarterState();
+    fresh.profile.onboardingComplete = false;
+    setState(fresh);
+    notify('All local account data and memories permanently deleted.');
+  }, [notify]);
+
+  const setThemeOverride = useCallback((themeOverride: 'system' | 'light' | 'dark') => {
+    setState((prev) => ({ ...prev, themeOverride }));
+  }, []);
+
+  const updateDietaryProfile = useCallback((patch: Partial<DietaryProfile>) => {
+    setState((prev) => ({
+      ...prev,
+      dietaryProfile: { ...prev.dietaryProfile, ...patch },
+    }));
+  }, []);
+
+  const value: AppContextValue = {
+    state,
+    loaded,
+    todayIso,
+    latestWeightKg,
+    bfpEstimate,
+    bodyAssessment,
+    recovery,
+    dedupedWearables,
+    activeGym,
+    todayLogs,
+    todayTotals,
+    allFoods,
+    whyDrawerOpen,
+    openWhyDrawer,
+    closeWhyDrawer,
+    selectedDecisionId,
+    toastMessage,
+    notify,
+    updateProfile,
+    completeOnboarding,
+    restartOnboarding,
+    logFood,
+    quickAddFood,
+    deleteFoodLog,
+    copyYesterdayLogs,
+    addCustomFood,
+    addMeasurement,
+    toggleWaterShift,
+    addBodyCompReport,
+    updateGoalAndTargets,
+    runWeeklyCheckIn,
+    startDietBreak,
+    endDietToMaintenance,
+    regenerateTrainingPlan,
+    swapExerciseInPlan,
+    setActiveGym,
+    addGymProfile,
+    addEquipmentToActiveGym,
+    addActivity,
+    removeActivity,
+    addInjury,
+    removeInjury,
+    saveCompletedWorkout,
+    syncWearableDemo,
+    askCoach,
+    confirmCoachAction,
+    dismissCoachAction,
+    addCoachMemory,
+    updateCoachMemory,
+    deleteCoachMemory,
+    linkAccount,
+    syncWithCloudServer,
+    exportAccountJson,
+    exportFoodLogsCsv,
+    deleteAccountPermanently,
+    setThemeOverride,
+    updateDietaryProfile,
+  };
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

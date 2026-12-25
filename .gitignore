@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+
+# Local server runtime data
+server/data/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Capacitor / Android / iOS build artifacts
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/.idea/
+ios/App/Pods/
+ios/DerivedData/

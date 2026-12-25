@@ -1,0 +1,126 @@
+/* EvidFit Design Tokens — Modern color-scheme & light-dark() with fallbacks */
+
+:root {
+  color-scheme: light dark;
+
+  --bg-light: #f4f7f9;
+  --bg-dark: #09101d;
+  --surface-light: #ffffff;
+  --surface-dark: #111b2e;
+  --surface-subtle-light: #eef3f7;
+  --surface-subtle-dark: #18253d;
+  --border-light: #d7e1ea;
+  --border-dark: #253552;
+
+  --text-light: #0f172a;
+  --text-dark: #f1f5f9;
+  --text-muted-light: #475569;
+  --text-muted-dark: #94a3b8;
+
+  /* Adherence-neutral brand palette (no harsh red food-shaming) */
+  --brand-light: #0d9488;
+  --brand-dark: #2dd4bf;
+  --brand-text-light: #ffffff;
+  --brand-text-dark: #042f2e;
+  --accent-light: #0284c7;
+  --accent-dark: #38bdf8;
+  --protein-light: #0f766e;
+  --protein-dark: #5eead4;
+  --warm-light: #d97706;
+  --warm-dark: #fbbf24;
+  --caution-light: #b45309;
+  --caution-dark: #fcd34d;
+  --success-light: #059669;
+  --success-dark: #34d399;
+
+  /* Default (Light) fallback */
+  --bg: var(--bg-light);
+  --surface: var(--surface-light);
+  --surface-subtle: var(--surface-subtle-light);
+  --border: var(--border-light);
+  --text: var(--text-light);
+  --text-muted: var(--text-muted-light);
+  --brand: var(--brand-light);
+  --brand-text: var(--brand-text-light);
+  --accent: var(--accent-light);
+  --protein: var(--protein-light);
+  --warm: var(--warm-light);
+  --caution: var(--caution-light);
+  --success: var(--success-light);
+
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --nav-bottom-height: 70px;
+  --sidebar-width: 248px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: var(--bg-dark);
+    --surface: var(--surface-dark);
+    --surface-subtle: var(--surface-subtle-dark);
+    --border: var(--border-dark);
+    --text: var(--text-dark);
+    --text-muted: var(--text-muted-dark);
+    --brand: var(--brand-dark);
+    --brand-text: var(--brand-text-dark);
+    --accent: var(--accent-dark);
+    --protein: var(--protein-dark);
+    --warm: var(--warm-dark);
+    --caution: var(--caution-dark);
+    --success: var(--success-dark);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: var(--bg-dark);
+  --surface: var(--surface-dark);
+  --surface-subtle: var(--surface-subtle-dark);
+  --border: var(--border-dark);
+  --text: var(--text-dark);
+  --text-muted: var(--text-muted-dark);
+  --brand: var(--brand-dark);
+  --brand-text: var(--brand-text-dark);
+  --accent: var(--accent-dark);
+  --protein: var(--protein-dark);
+  --warm: var(--warm-dark);
+  --caution: var(--caution-dark);
+  --success: var(--success-dark);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --text: light-dark(var(--text-light), var(--text-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --brand: light-dark(var(--brand-light), var(--brand-dark));
+    --brand-text: light-dark(var(--brand-text-light), var(--brand-text-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --protein: light-dark(var(--protein-light), var(--protein-dark));
+    --warm: light-dark(var(--warm-light), var(--warm-dark));
+    --caution: light-dark(var(--caution-light), var(--caution-dark));
+    --success: light-dark(var(--success-light), var(--success-dark));
+  }
+}
+
+html {
+  accent-color: var(--brand);
+  scrollbar-color: var(--border) transparent;
+}
