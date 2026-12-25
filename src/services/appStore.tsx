@@ -36,6 +36,7 @@ import type {
   Portion,
   ProposedActionCard,
   RecoveryReadiness,
+  ReportPlanSuggestion,
   TrainingHistory,
   TrainingMode,
   TrainingPlan,
@@ -76,6 +77,7 @@ export interface PersistedAppState {
   completedWorkouts: CompletedWorkout[];
   wearableSamples: WearableSample[];
   smartwatch: SmartwatchConnection;
+  reportSuggestions: ReportPlanSuggestion[];
   decisionRecords: DecisionRecord[];
   authIdentities: AuthIdentity[];
   coachMemories: CoachMemoryEntry[];
@@ -521,6 +523,7 @@ function buildStarterState(): PersistedAppState {
     completedWorkouts: [],
     wearableSamples,
     smartwatch,
+    reportSuggestions: [],
     decisionRecords: [initialDecision],
     authIdentities: [
       {
@@ -581,7 +584,18 @@ export interface AppContextValue {
   addCustomFood: (food: FoodItem) => void;
   addMeasurement: (m: Omit<BodyMeasurement, 'id'>) => void;
   toggleWaterShift: (measurementId: string) => void;
-  addBodyCompReport: (report: Omit<BodyCompReport, 'id'>) => void;
+  addBodyCompReport: (report: Omit<BodyCompReport, 'id'>) => BodyCompReport;
+  applyReportSuggestion: (
+    suggestion: ReportPlanSuggestion,
+    customEdits?: {
+      goalType?: Goal['type'];
+      trainingPreset?: TrainingGoalPreset;
+      kcal?: number;
+      proteinG?: number;
+      daysPerWeek?: number;
+    }
+  ) => void;
+  declineReportSuggestion: (suggestion: ReportPlanSuggestion) => void;
   updateGoalAndTargets: (goal: Goal, phaseType?: DietPhase['type']) => { allowed: boolean; reasons: string[] };
   runWeeklyCheckIn: () => void;
   startDietBreak: () => void;
@@ -648,6 +662,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           oneRepMaxes: saved.oneRepMaxes ?? starter.oneRepMaxes,
           trainingGoalPreset: saved.trainingGoalPreset ?? starter.trainingGoalPreset,
           smartwatch: saved.smartwatch ?? starter.smartwatch,
+          reportSuggestions: saved.reportSuggestions ?? [],
         });
       }
       if (active) setLoaded(true);
@@ -1010,7 +1025,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const addBodyCompReport = useCallback(
-    (reportInput: Omit<BodyCompReport, 'id'>) => {
+    (reportInput: Omit<BodyCompReport, 'id'>): BodyCompReport => {
       const report: BodyCompReport = { ...reportInput, id: `rep-${Date.now()}` };
       setState((prev) => {
         const nextReports = [...prev.bodyCompReports, report];
@@ -1024,6 +1039,143 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
       notify(`Saved confirmed ${reportInput.device} body composition report.`);
+      return report;
+    },
+    [notify]
+  );
+
+  const applyReportSuggestion: AppContextValue['applyReportSuggestion'] = useCallback(
+    (suggestion, customEdits) => {
+      const isCustom = Boolean(customEdits);
+      const goalType = customEdits?.goalType ?? suggestion.recommendedGoalType;
+      const preset = customEdits?.trainingPreset ?? suggestion.recommendedTrainingPreset;
+      const daysPerWeek = customEdits?.daysPerWeek ?? suggestion.recommendedDaysPerWeek;
+      const targetKcal = customEdits?.kcal ?? suggestion.recommendedKcal;
+      const targetProtein = customEdits?.proteinG ?? suggestion.recommendedProteinG;
+
+      const phaseType: DietPhase['type'] =
+        goalType === 'FAT_LOSS'
+          ? 'CUT'
+          : goalType === 'MUSCLE_GAIN'
+            ? 'GAIN'
+            : goalType === 'RECOMP'
+              ? 'RECOMP'
+              : 'MAINTENANCE';
+
+      setState((prev) => {
+        const clamped = SafetyGuard.clampCalories(
+          targetKcal,
+          prev.profile.sex,
+          prev.targets.estimatedMaintenanceKcal
+        );
+        const finalKcal = clamped.kcal;
+        const minFatG = Math.max(50, Math.round((finalKcal * 0.22) / 9));
+        const carbG = Math.max(0, Math.round((finalKcal - targetProtein * 4 - minFatG * 9) / 4));
+        const fiberG = Math.round((finalKcal / 1000) * 14);
+
+        const nextTargets: NutritionTargets = {
+          ...prev.targets,
+          kcal: finalKcal,
+          proteinG: targetProtein,
+          fatG: minFatG,
+          carbG,
+          fiberG,
+          effectiveFrom: todayIso,
+          citations: EvidenceRegistry.cite(suggestion.ruleIds),
+          safetyNotes: clamped.note ? [clamped.note] : [],
+        };
+
+        const nextHistory: TrainingHistory = {
+          ...prev.trainingHistory,
+          daysPerWeekAvailable: Math.max(2, Math.min(6, daysPerWeek)),
+          priorityMuscles: suggestion.priorityMuscles,
+        };
+
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: nextHistory,
+          phase: phaseType,
+          injuries: prev.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+          oneRepMaxes: prev.oneRepMaxes,
+          goalPreset: preset,
+        });
+
+        const decision: DecisionRecord = {
+          decisionId: `dec-rep-apply-${Date.now()}`,
+          userId: prev.profile.id,
+          domain: 'PHASE_CHANGE',
+          timestamp: new Date().toISOString(),
+          inputs: {
+            reportId: suggestion.reportId,
+            customized: isCustom,
+            goalType,
+            preset,
+            daysPerWeek,
+          },
+          ruleIdsApplied: suggestion.ruleIds,
+          oldValue: `${prev.dietPhase.type} (${prev.targets.kcal} kcal / ${prev.targets.proteinG}g P)`,
+          newValue: `${phaseType} (${finalKcal} kcal / ${targetProtein}g P · ${preset})`,
+          plainLanguageSummary: `${isCustom ? 'Applied your customized' : 'Agreed to'} body-report plan: ${finalKcal} kcal, ${targetProtein}g protein, and ${daysPerWeek}d/wk ${preset.replace(/_/g, ' ').toLowerCase()} training.`,
+          confidence: {
+            level: 'HIGH',
+            reason: 'User-confirmed update from body composition report analysis.',
+          },
+        };
+
+        const recordedSuggestion: ReportPlanSuggestion = {
+          ...suggestion,
+          recommendedGoalType: goalType,
+          recommendedTrainingPreset: preset,
+          recommendedKcal: finalKcal,
+          recommendedProteinG: targetProtein,
+          recommendedDaysPerWeek: daysPerWeek,
+          status: isCustom ? 'CUSTOMIZED' : 'AGREED',
+        };
+
+        return {
+          ...prev,
+          goal: {
+            ...prev.goal,
+            type: goalType,
+            weeklyRatePct: goalType === 'FAT_LOSS' ? -0.6 : goalType === 'MUSCLE_GAIN' ? 0.25 : 0,
+            startDate: todayIso,
+          },
+          dietPhase: { type: phaseType, startDate: todayIso, weeksInPhase: 0 },
+          targets: nextTargets,
+          trainingHistory: nextHistory,
+          trainingGoalPreset: preset,
+          trainingPlan: nextPlan,
+          reportSuggestions: [
+            recordedSuggestion,
+            ...prev.reportSuggestions.filter((s) => s.id !== suggestion.id),
+          ],
+          decisionRecords: [decision, ...prev.decisionRecords],
+        };
+      });
+      notify(
+        isCustom
+          ? 'Applied your custom plan updates across Nutrition & Workouts!'
+          : 'Agreed! Your nutrition targets & 1RM workout plan have been updated.'
+      );
+    },
+    [notify, recovery, todayIso]
+  );
+
+  const declineReportSuggestion = useCallback(
+    (suggestion: ReportPlanSuggestion) => {
+      setState((prev) => ({
+        ...prev,
+        reportSuggestions: [
+          { ...suggestion, status: 'DECLINED' },
+          ...prev.reportSuggestions.filter((s) => s.id !== suggestion.id),
+        ],
+      }));
+      notify('No problem — kept your current plan unchanged. Your scan is still saved in history.');
     },
     [notify]
   );
@@ -1844,6 +1996,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addMeasurement,
     toggleWaterShift,
     addBodyCompReport,
+    applyReportSuggestion,
+    declineReportSuggestion,
     updateGoalAndTargets,
     runWeeklyCheckIn,
     startDietBreak,

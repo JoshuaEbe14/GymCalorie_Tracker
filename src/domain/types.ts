@@ -89,17 +89,51 @@ export interface BodyCompReport {
   device: 'DEXA' | 'INBODY' | 'BIOIMPEDANCE_SCALE' | 'OTHER';
   weightKg: number;
   bodyFatPct: number;
+  bodyFatMassKg?: number;
   skeletalMuscleKg: number;
+  inBodyScore?: number;
   visceralFatLevel?: number;
+  visceralFatAreaCm2?: number;
+  ecwRatio?: number;
+  bmrKcal?: number;
+  waistHipRatio?: number;
+  smi?: number;
+  boneMineralKg?: number;
   segmental?: {
     leftArmKg?: number;
     rightArmKg?: number;
     trunkKg?: number;
     leftLegKg?: number;
     rightLegKg?: number;
+    leftArmPct?: number;
+    rightArmPct?: number;
+    trunkPct?: number;
+    leftLegPct?: number;
+    rightLegPct?: number;
   };
   rawImageRef?: string;
+  fileName?: string;
   confirmedByUser: boolean;
+}
+
+export type SuggestionDecision = 'PENDING' | 'AGREED' | 'CUSTOMIZED' | 'DECLINED';
+
+export interface ReportPlanSuggestion {
+  id: string;
+  reportId?: string;
+  createdAt: string;
+  headline: string;
+  muscleFatShape: 'D_ATHLETIC' | 'I_BALANCED' | 'C_HIGHER_FAT';
+  findings: string[];
+  actionItems: string[];
+  recommendedGoalType: GoalType;
+  recommendedTrainingPreset: 'MUSCLE_GAIN' | 'LEAN_BULK' | 'FAT_LOSS' | 'RECOMP' | 'STRENGTH' | 'MAINTAIN';
+  recommendedKcal: number;
+  recommendedProteinG: number;
+  recommendedDaysPerWeek: number;
+  priorityMuscles: MuscleGroup[];
+  status: SuggestionDecision;
+  ruleIds: string[];
 }
 
 export type BodyTypePhenotype =

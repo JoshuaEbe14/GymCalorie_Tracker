@@ -3,6 +3,7 @@ import {
   Activity,
   Download,
   Dumbbell,
+  FileBarChart2,
   HelpCircle,
   LayoutDashboard,
   Settings,
@@ -16,12 +17,13 @@ import { DashboardView } from './components/DashboardView';
 import { NutritionView } from './components/NutritionView';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { ProgressView } from './components/ProgressView';
+import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { TrainingView } from './components/TrainingView';
 import { WhyDrawer } from './components/WhyDrawer';
 import { AppProvider, useApp } from './services/appStore';
 
-type TabKey = 'dashboard' | 'nutrition' | 'training' | 'progress' | 'coach' | 'settings';
+type TabKey = 'dashboard' | 'nutrition' | 'training' | 'reports' | 'progress' | 'coach' | 'settings';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -32,7 +34,8 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.ComponentType<{
   { key: 'dashboard', label: 'Today', icon: LayoutDashboard },
   { key: 'nutrition', label: 'Diary', icon: Utensils },
   { key: 'training', label: 'Workout', icon: Dumbbell },
-  { key: 'progress', label: 'Progress', icon: Activity },
+  { key: 'reports', label: 'Reports', icon: FileBarChart2 },
+  { key: 'progress', label: 'Trends', icon: Activity },
   { key: 'coach', label: 'Coach', icon: Sparkles },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -41,7 +44,10 @@ const AppShell: React.FC = () => {
   const { state, loaded, openWhyDrawer, toastMessage } = useApp();
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
     const param = new URLSearchParams(window.location.search).get('tab');
-    if (param && ['dashboard', 'nutrition', 'training', 'progress', 'coach', 'settings'].includes(param)) {
+    if (
+      param &&
+      ['dashboard', 'nutrition', 'training', 'reports', 'progress', 'coach', 'settings'].includes(param)
+    ) {
       return param as TabKey;
     }
     return 'dashboard';
@@ -156,6 +162,7 @@ const AppShell: React.FC = () => {
           {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
           {activeTab === 'nutrition' && <NutritionView />}
           {activeTab === 'training' && <TrainingView />}
+          {activeTab === 'reports' && <ReportsView />}
           {activeTab === 'progress' && <ProgressView />}
           {activeTab === 'coach' && <CoachView />}
           {activeTab === 'settings' && <SettingsView />}

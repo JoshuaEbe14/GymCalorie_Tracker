@@ -4,6 +4,11 @@ import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } fro
 import { EvidenceRegistry } from '../evidenceRegistry';
 import { GoalService, NutritionPlanner } from '../nutrition';
 import { estimateOneRepMax, prescribeFromOneRepMax } from '../oneRepMax';
+import {
+  analyzeBodyCompReport,
+  createSampleInBody770Report,
+  shouldSuggestBaselineScan,
+} from '../reportEngine';
 import { SafetyGuard } from '../safetyGuard';
 import {
   ActivityService,
@@ -502,5 +507,57 @@ describe('1RM Load Planner (Muscle Growth, Fat Loss, Lean Bulk, Strength)', () =
     const firstEx = plan.sessions[0].exercises[0];
     expect(firstEx.prescription.targetWeightKg).toBeGreaterThan(0);
     expect(firstEx.prescription.pct1RM).toBeGreaterThan(50);
+  });
+});
+
+describe('Report Analysis Engine (InBody 770 Upload, Expected State & Starter Hint)', () => {
+  it('analyzes an InBody 770 report, detects upper-vs-lower segmental balance, and proposes a plan', () => {
+    const sample = { ...createSampleInBody770Report(), id: 'rep-inbody-1' };
+    const profile = makeProfile({ heightCm: 176 });
+    const result = analyzeBodyCompReport({
+      report: sample,
+      profile,
+      history: defaultHistory,
+      currentTargets: {
+        kcal: 2300,
+        proteinG: 155,
+        fatG: 65,
+        carbG: 270,
+        fiberG: 32,
+        estimatedMaintenanceKcal: 2600,
+        method: 'FORMULA',
+        effectiveFrom: '2026-12-25',
+        citations: [],
+        safetyNotes: [],
+      },
+      measurements: [{ id: 'm1', date: '2026-12-25', weightKg: 71.2, source: 'SCALE' }],
+      foodLogs: [],
+      completedWorkouts: [],
+      todayIso: '2026-12-25',
+    });
+
+    expect(result.muscleFatShape).toBe('D_ATHLETIC');
+    expect(result.suggestion.recommendedGoalType).toBe('MUSCLE_GAIN');
+    expect(result.suggestion.recommendedTrainingPreset).toBe('LEAN_BULK');
+    expect(result.suggestion.priorityMuscles).toContain('QUADS');
+    expect(result.trajectory.length).toBeGreaterThanOrEqual(4);
+    expect(result.healthMarkers.some((h) => h.label === 'Visceral Fat Area')).toBe(true);
+  });
+
+  it('hints non-exercisers without a scan to go for a baseline InBody/DEXA analysis', () => {
+    const hint = shouldSuggestBaselineScan(
+      {
+        liftingYears: 0,
+        weeksSinceLastConsistentTraining: 52,
+        daysPerWeekAvailable: 3,
+        minutesPerSession: 45,
+        activityLevel: 'SEDENTARY',
+      },
+      [],
+      []
+    );
+    expect(hint.showHint).toBe(true);
+    expect(hint.isNonExerciser).toBe(true);
+    expect(hint.message).toContain('InBody');
   });
 });

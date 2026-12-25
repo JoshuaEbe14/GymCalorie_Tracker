@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ChevronRight,
   Dumbbell,
+  FileBarChart2,
   Flame,
   Footprints,
   HeartPulse,
@@ -10,12 +11,15 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
+import { shouldSuggestBaselineScan } from '../domain/reportEngine';
 import { EXERCISE_LIBRARY } from '../domain/training';
 import { useApp } from '../services/appStore';
 import { CircularRing, MacroTargetsCard, SmartwatchAutoStrip } from './EnergyRings';
 
 interface DashboardViewProps {
-  onNavigate: (tab: 'dashboard' | 'nutrition' | 'training' | 'progress' | 'coach' | 'settings') => void;
+  onNavigate: (
+    tab: 'dashboard' | 'nutrition' | 'training' | 'reports' | 'progress' | 'coach' | 'settings'
+  ) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
@@ -45,6 +49,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const maxBurn = Math.max(600, ...last7WatchBurn.map((d) => d.value));
 
   const nextSession = state.trainingPlan.sessions[0];
+  const scanHint = shouldSuggestBaselineScan(
+    state.trainingHistory,
+    state.completedWorkouts,
+    state.bodyCompReports
+  );
 
   return (
     <div className="stack" style={{ gap: '1.1rem' }}>
@@ -80,6 +89,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
       {/* Automatic Smartwatch Sync Live Strip */}
       <SmartwatchAutoStrip />
+
+      {/* Gentle Baseline Body Scan Hint for New Starters / No Scan Yet */}
+      {scanHint.showHint && (
+        <div className="notice-box row-between" style={{ flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <strong style={{ fontSize: '0.9rem' }}>
+              <FileBarChart2 size={14} style={{ verticalAlign: '-2px', marginRight: 6 }} aria-hidden="true" />
+              {scanHint.title}
+            </strong>
+            <div className="card-subtitle" style={{ marginTop: 2 }}>
+              Get a quick InBody / DEXA scan and upload the photo in Reports to get personalized
+              plan suggestions.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onNavigate('reports')}
+          >
+            Open Reports
+          </button>
+        </div>
+      )}
 
       {/* Cronometer-Inspired Energy Summary + Macro Targets */}
       <div className="grid-2">
