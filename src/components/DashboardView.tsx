@@ -1,18 +1,18 @@
 import React from 'react';
 import {
-  Activity,
-  Award,
+  ChevronRight,
+  Dumbbell,
   Flame,
+  Footprints,
   HeartPulse,
   HelpCircle,
+  Plus,
   RefreshCw,
-  Shield,
   Sparkles,
-  Utensils,
 } from 'lucide-react';
-import { GoalService, NutritionPlanner } from '../domain/nutrition';
-import { SafetyGuard } from '../domain/safetyGuard';
+import { EXERCISE_LIBRARY } from '../domain/training';
 import { useApp } from '../services/appStore';
+import { CircularRing, MacroTargetsCard, SmartwatchAutoStrip } from './EnergyRings';
 
 interface DashboardViewProps {
   onNavigate: (tab: 'dashboard' | 'nutrition' | 'training' | 'progress' | 'coach' | 'settings') => void;
@@ -21,304 +21,312 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const {
     state,
-    latestWeightKg,
-    bfpEstimate,
-    bodyAssessment,
+    todayIso,
     recovery,
     dedupedWearables,
     todayTotals,
     openWhyDrawer,
     runWeeklyCheckIn,
-    startDietBreak,
   } = useApp();
 
   const safer = state.profile.saferModeEnabled;
   const targets = state.targets;
   const remKcal = Math.max(0, targets.kcal - todayTotals.kcal);
-  const remProtein = Number(Math.max(0, targets.proteinG - todayTotals.proteinG).toFixed(1));
-  const proteinPct = Math.min(100, Math.round((todayTotals.proteinG / Math.max(1, targets.proteinG)) * 100));
-  const kcalPct = Math.min(100, Math.round((todayTotals.kcal / Math.max(1, targets.kcal)) * 100));
-  const fiberPct = Math.min(100, Math.round((todayTotals.fiberG / Math.max(1, targets.fiberG)) * 100));
+  const todayWatch = dedupedWearables.filter((s) => s.date === todayIso);
+  const activeKcal = todayWatch.find((s) => s.type === 'ACTIVE_KCAL')?.value ?? 0;
+  const steps = todayWatch.find((s) => s.type === 'STEPS')?.value ?? 0;
+  const estimatedTotalBurn = Math.round(targets.estimatedMaintenanceKcal - 350 + activeKcal);
 
-  const steps = dedupedWearables.find((s) => s.type === 'STEPS')?.value ?? 0;
-  const activeKcal = dedupedWearables.find((s) => s.type === 'ACTIVE_KCAL')?.value ?? 0;
-  const dietBreakSuggestion = NutritionPlanner.scheduleDietBreak(state.dietPhase);
-  const riskAlerts = SafetyGuard.detectRiskPatterns(state.foodLogs, state.measurements, state.profile.sex);
-  const timeline =
-    state.goal.targetBodyFatPct !== undefined
-      ? GoalService.projectTimeline(
-          latestWeightKg,
-          bfpEstimate.pct,
-          state.goal.targetBodyFatPct,
-          state.goal.weeklyRatePct
-        )
-      : null;
+  // Build 7-day smartwatch active calorie history for clean visual bar chart
+  const last7WatchBurn = dedupedWearables
+    .filter((s) => s.type === 'ACTIVE_KCAL')
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-7);
+  const maxBurn = Math.max(600, ...last7WatchBurn.map((d) => d.value));
 
-  const recoveryBadgeClass =
-    recovery.state === 'GREEN_READY'
-      ? 'badge-success'
-      : recovery.state === 'YELLOW_MODERATE'
-        ? 'badge-warm'
-        : 'badge-accent';
+  const nextSession = state.trainingPlan.sessions[0];
 
   return (
-    <div className="stack" style={{ gap: '1rem' }}>
-      {/* Hero greeting & quick actions */}
-      <section className="card">
-        <div className="row-between" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <div className="row-wrap" style={{ marginBottom: '0.35rem' }}>
-              <span className="badge badge-brand">Phase: {state.dietPhase.type.replace(/_/g, ' ')}</span>
-              <span className="badge">
-                {targets.method === 'ADAPTIVE_TDEE' ? 'Adaptive TDEE Active (JD-1)' : 'Formula Baseline (14d -> Adaptive)'}
-              </span>
-              {safer && (
-                <span className="badge badge-success">
-                  <Shield size={12} aria-hidden="true" /> SaferMode Active (MH-3)
-                </span>
-              )}
-            </div>
-            <h1 className="card-title" style={{ fontSize: '1.35rem' }}>
-              Good day, {state.profile.displayName}
-            </h1>
-            <p className="card-subtitle">
-              Adherence-neutral tracking: consistency over perfection. No red food-shaming alerts.
-            </p>
-          </div>
-
-          <div className="row-wrap">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
-              <HelpCircle size={16} aria-hidden="true" /> Why? ({state.decisionRecords.length})
-            </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={runWeeklyCheckIn}>
-              <RefreshCw size={15} aria-hidden="true" /> Weekly Check-In
-            </button>
-          </div>
+    <div className="stack" style={{ gap: '1.1rem' }}>
+      {/* Clean Page Header */}
+      <div className="row-between" style={{ flexWrap: 'wrap' }}>
+        <div>
+          <h1 className="page-title">Today</h1>
+          <p className="card-subtitle">
+            {new Date().toLocaleDateString(undefined, {
+              weekday: 'long',
+              month: 'short',
+              day: 'numeric',
+            })}{' '}
+            · {state.dietPhase.type.replace(/_/g, ' ')} Phase
+          </p>
         </div>
-      </section>
-
-      {/* Safety / Risk Pattern Alerts */}
-      {riskAlerts.map((alert) => (
-        <div key={alert.code} className="caution-box" role="status">
-          <strong>Gentle Check-In:</strong> {alert.message}
-        </div>
-      ))}
-
-      {/* Diet Break Banner (JD-9) */}
-      {dietBreakSuggestion && (
-        <div className="notice-box row-between" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <strong>12-Week Diet Break Unlocked (JD-9)</strong>
-            <p className="card-subtitle">
-              You have completed {state.dietPhase.weeksInPhase} weeks of cutting. A 2-week maintenance
-              break restores performance and adherence.
-            </p>
-          </div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={startDietBreak}>
-            Start 2-Week Break
+        <div className="row-wrap">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
+            <HelpCircle size={15} aria-hidden="true" /> Why?
           </button>
-        </div>
-      )}
-
-      {/* Primary Metrics Grid */}
-      <div className="grid-2">
-        {/* Protein & Energy Budget */}
-        <article className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Today’s Nutrition</h2>
-              <p className="card-subtitle">
-                {safer
-                  ? 'SaferMode hides calorie numbers to keep focus on nourishing protein & fiber habits.'
-                  : 'Protein highlighted first; energy budget is adherence-neutral (JD-7, JD-11).'}
-              </p>
-            </div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('nutrition')}>
-              <Utensils size={14} aria-hidden="true" /> Log Food
-            </button>
-          </div>
-
-          <div className="stack">
-            <div>
-              <div className="row-between">
-                <span className="metric-label">Remaining Protein (Priority)</span>
-                <strong>
-                  {remProtein} g to go ({todayTotals.proteinG} / {targets.proteinG} g)
-                </strong>
-              </div>
-              <div className="progress-track" style={{ marginTop: '0.35rem' }}>
-                <div className="progress-fill" style={{ width: `${proteinPct}%` }} />
-              </div>
-            </div>
-
-            {!safer ? (
-              <div>
-                <div className="row-between">
-                  <span className="metric-label">Energy Budget</span>
-                  <strong>
-                    {remKcal} kcal left ({todayTotals.kcal} / {targets.kcal} kcal)
-                  </strong>
-                </div>
-                <div className="progress-track" style={{ marginTop: '0.35rem' }}>
-                  <div
-                    className="progress-fill"
-                    style={{ width: `${kcalPct}%`, background: 'var(--accent)' }}
-                  />
-                </div>
-                <div className="row-wrap" style={{ marginTop: '0.55rem' }}>
-                  <span className="badge">Carbs: {todayTotals.carbG} / {targets.carbG}g</span>
-                  <span className="badge">Fat: {todayTotals.fatG} / {targets.fatG}g</span>
-                  <span className="badge">Fiber: {todayTotals.fiberG} / {targets.fiberG}g</span>
-                </div>
-              </div>
-            ) : (
-              <div>
-                <div className="row-between">
-                  <span className="metric-label">Daily Fiber Habit (14g / 1,000 kcal, JD-8)</span>
-                  <strong>
-                    {todayTotals.fiberG} / {targets.fiberG} g
-                  </strong>
-                </div>
-                <div className="progress-track" style={{ marginTop: '0.35rem' }}>
-                  <div className="progress-fill" style={{ width: `${fiberPct}%`, background: 'var(--success)' }} />
-                </div>
-              </div>
-            )}
-          </div>
-        </article>
-
-        {/* Recovery Readiness & Honest Wearables (MH-1, JD-14) */}
-        <article className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Recovery &amp; Activity</h2>
-              <p className="card-subtitle">Deduplicated across wearable &amp; phone sensors</p>
-            </div>
-            <span className={`badge ${recoveryBadgeClass}`}>
-              <HeartPulse size={13} aria-hidden="true" />
-              {recovery.state.replace(/_/g, ' ')}
-            </span>
-          </div>
-
-          <p style={{ margin: '0 0 0.7rem', fontSize: '0.9rem' }}>{recovery.explanation}</p>
-
-          <div className="grid-3">
-            <div style={{ padding: '0.6rem', borderRadius: 10, background: 'var(--surface-subtle)' }}>
-              <div className="metric-label">Steps</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: 800 }}>{steps.toLocaleString()}</div>
-              <div className="card-subtitle">Goal 8,500</div>
-            </div>
-            <div style={{ padding: '0.6rem', borderRadius: 10, background: 'var(--surface-subtle)' }}>
-              <div className="metric-label">Sleep</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: 800 }}>{recovery.sleepHours.toFixed(1)} h</div>
-              <div className="card-subtitle">Vol x{recovery.volumeMultiplier}</div>
-            </div>
-            <div style={{ padding: '0.6rem', borderRadius: 10, background: 'var(--surface-subtle)' }}>
-              <div className="metric-label">Active Burn*</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: 800 }}>
-                {safer ? 'Hidden' : `~${activeKcal}`}
-              </div>
-              <div className="card-subtitle">Estimate only</div>
-            </div>
-          </div>
-
-          <p className="card-subtitle" style={{ marginTop: '0.65rem' }}>
-            *MH-1 Honesty Rule: Wrist wearables misestimate calorie burn by 15-25%+. Shown as a
-            directional activity metric and <strong>never auto-added</strong> to your food budget.
-          </p>
-        </article>
-      </div>
-
-      {/* Bottom Row: Body Fat Progress, Streak Freeze, Next Session */}
-      <div className="grid-3">
-        <article className="card">
-          <div className="row-between" style={{ marginBottom: '0.45rem' }}>
-            <h2 className="card-title">Body Comp &amp; BF%</h2>
-            <span className="badge">Conf: {bfpEstimate.confidence.level}</span>
-          </div>
-          <div className="metric-value">
-            {bfpEstimate.pct}%{' '}
-            <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-              &plusmn;{bfpEstimate.marginPct}%
-            </span>
-          </div>
-          <p className="card-subtitle" style={{ marginTop: '0.3rem' }}>
-            Phenotype: <strong>{bodyAssessment.computed.replace(/_/g, ' ')}</strong> · BMI {bodyAssessment.bmi}
-          </p>
-          {timeline && (
-            <p className="card-subtitle" style={{ marginTop: '0.35rem' }}>
-              Target {state.goal.targetBodyFatPct}% (~{timeline.targetWeightKg} kg) in{' '}
-              <strong>
-                {timeline.weeksRange[0]}-{timeline.weeksRange[1]} wks
-              </strong>
-            </p>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ marginTop: '0.65rem', width: '100%' }}
-            onClick={() => onNavigate('progress')}
-          >
-            <Activity size={14} aria-hidden="true" /> View EWMA Trend
+          <button type="button" className="btn btn-ghost btn-sm" onClick={runWeeklyCheckIn}>
+            <RefreshCw size={14} aria-hidden="true" /> Check-In
           </button>
-        </article>
-
-        <article className="card">
-          <div className="row-between" style={{ marginBottom: '0.45rem' }}>
-            <h2 className="card-title">Habit Continuity</h2>
-            <span className="badge badge-brand">
-              <Award size={12} aria-hidden="true" /> Freezes: {state.profile.gamificationSettings.streakFreezesAvailable}
-            </span>
-          </div>
-          {safer ? (
-            <p className="card-subtitle">
-              Streak counters are hidden in SaferMode so missed days never cause guilt (MH-3). Focus
-              on showing up gently today.
-            </p>
-          ) : (
-            <>
-              <div className="metric-value row">
-                <Flame size={24} color="var(--warm)" aria-hidden="true" />
-                {state.profile.gamificationSettings.currentStreakDays} days
-              </div>
-              <p className="card-subtitle" style={{ marginTop: '0.35rem' }}>
-                Streak Freezes protect your progress automatically on rest or travel days (MH-4).
-              </p>
-            </>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ marginTop: '0.65rem', width: '100%' }}
-            onClick={() => onNavigate('coach')}
-          >
-            <Sparkles size={14} aria-hidden="true" /> Ask Domain AI Coach
-          </button>
-        </article>
-
-        <article className="card">
-          <div className="row-between" style={{ marginBottom: '0.45rem' }}>
-            <h2 className="card-title">Next Training Session</h2>
-            <span className="badge">{state.trainingPlan.mode}</span>
-          </div>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>
-            {state.trainingPlan.sessions[0]?.label ?? 'Full Body A'}
-          </div>
-          <p className="card-subtitle" style={{ marginTop: '0.3rem' }}>
-            {state.trainingPlan.splitName} · ~{state.trainingPlan.sessions[0]?.estimatedMinutes ?? 45} min
-          </p>
-          <p className="card-subtitle" style={{ marginTop: '0.25rem' }}>
-            {state.trainingPlan.sessions[0]?.exercises.length ?? 0} injury-screened exercises (JT-12)
-          </p>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            style={{ marginTop: '0.65rem', width: '100%' }}
+            onClick={() => onNavigate('nutrition')}
+          >
+            <Plus size={15} aria-hidden="true" /> Log Food
+          </button>
+        </div>
+      </div>
+
+      {/* Automatic Smartwatch Sync Live Strip */}
+      <SmartwatchAutoStrip />
+
+      {/* Cronometer-Inspired Energy Summary + Macro Targets */}
+      <div className="grid-2">
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Energy Summary</h2>
+              <p className="card-subtitle">
+                {safer
+                  ? 'SaferMode active — tracking protein, fiber & movement'
+                  : 'Target stays steady; watch burn tracks activity progress'}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onNavigate('nutrition')}
+            >
+              Diary <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+
+          {safer ? (
+            <div className="energy-rings-grid">
+              <CircularRing
+                value={todayTotals.proteinG}
+                max={targets.proteinG}
+                label="Protein"
+                sublabel={`Goal ${targets.proteinG}g`}
+                color="var(--protein)"
+                unit="g"
+              />
+              <CircularRing
+                value={steps}
+                max={state.smartwatch.dailyStepGoal}
+                label="Steps"
+                sublabel="Watch auto"
+                color="var(--brand)"
+                unit="steps"
+              />
+              <CircularRing
+                value={recovery.sleepHours}
+                max={8}
+                label="Sleep"
+                sublabel={recovery.state === 'GREEN_READY' ? 'Ready' : 'Recover'}
+                color="var(--fiber)"
+                unit="hrs"
+              />
+            </div>
+          ) : (
+            <div className="energy-rings-grid">
+              <CircularRing
+                value={todayTotals.kcal}
+                max={targets.kcal}
+                label="Consumed"
+                sublabel={`of ${targets.kcal}`}
+                color="var(--brand)"
+              />
+              <CircularRing
+                value={estimatedTotalBurn}
+                max={targets.estimatedMaintenanceKcal + 400}
+                label="Watch Burned"
+                sublabel={`+${activeKcal} active`}
+                color="var(--success)"
+              />
+              <CircularRing
+                value={remKcal}
+                max={targets.kcal}
+                label="Remaining"
+                sublabel="Adaptive budget"
+                color="var(--carbs)"
+              />
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Macro Targets</h2>
+              <p className="card-subtitle">
+                {Math.max(0, Math.round(targets.proteinG - todayTotals.proteinG))}g protein left
+                today
+              </p>
+            </div>
+            {!safer && (
+              <span className="badge badge-brand tabular">
+                <Flame size={12} aria-hidden="true" />{' '}
+                {state.profile.gamificationSettings.currentStreakDays}d streak
+              </span>
+            )}
+          </div>
+          <MacroTargetsCard
+            protein={todayTotals.proteinG}
+            proteinTarget={targets.proteinG}
+            carbs={todayTotals.carbG}
+            carbsTarget={targets.carbG}
+            fat={todayTotals.fatG}
+            fatTarget={targets.fatG}
+            fiber={todayTotals.fiberG}
+            fiberTarget={targets.fiberG}
+            saferMode={safer}
+          />
+        </section>
+      </div>
+
+      {/* Hevy-Style Next Workout + 7-Day Automatic Smartwatch Progress */}
+      <div className="grid-2">
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <div className="row-wrap" style={{ marginBottom: '0.25rem' }}>
+                <span className="badge badge-brand">
+                  {state.trainingGoalPreset.replace(/_/g, ' ')}
+                </span>
+                <span className="badge">1RM Loads Ready</span>
+              </div>
+              <h2 className="card-title" style={{ fontSize: '1.15rem' }}>
+                {nextSession?.label ?? 'Upper A'}
+              </h2>
+              <p className="card-subtitle">
+                {state.trainingPlan.splitName} · ~{nextSession?.estimatedMinutes ?? 45} min
+              </p>
+            </div>
+            <Dumbbell size={20} color="var(--brand)" aria-hidden="true" />
+          </div>
+
+          <div className="stack" style={{ gap: '0.45rem', marginBottom: '1rem' }}>
+            {nextSession?.exercises.slice(0, 4).map((pe) => {
+              const ex = EXERCISE_LIBRARY.find((e) => e.id === pe.exerciseId);
+              if (!ex) return null;
+              return (
+                <div
+                  key={ex.id}
+                  className="row-between"
+                  style={{
+                    padding: '0.5rem 0.7rem',
+                    borderRadius: 10,
+                    background: 'var(--surface-subtle)',
+                    fontSize: '0.86rem',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{ex.name}</span>
+                  <span className="tabular" style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+                    {pe.prescription.sets}&times;{pe.prescription.repRange[0]}-
+                    {pe.prescription.repRange[1]} ·{' '}
+                    <strong style={{ color: 'var(--brand)' }}>
+                      {pe.prescription.targetWeightKg ?? 50} kg
+                    </strong>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ width: '100%' }}
             onClick={() => onNavigate('training')}
           >
             Start Workout
           </button>
-        </article>
+        </section>
+
+        {/* 7-Day Smartwatch Calorie Burn & Readiness Progress */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Smartwatch Burn Progress</h2>
+              <p className="card-subtitle">7-day automatic active calories &amp; readiness</p>
+            </div>
+            <span
+              className={`badge ${
+                recovery.state === 'GREEN_READY' ? 'badge-success' : 'badge-warm'
+              }`}
+            >
+              <HeartPulse size={12} aria-hidden="true" />
+              {recovery.state === 'GREEN_READY' ? 'Ready to Push' : 'Recovery Mode'}
+            </span>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: `repeat(${Math.max(1, last7WatchBurn.length)}, 1fr)`,
+              gap: '0.5rem',
+              alignItems: 'end',
+              height: 122,
+              padding: '0.5rem 0.25rem 0.25rem',
+            }}
+          >
+            {last7WatchBurn.map((day) => {
+              const hPct = Math.max(16, Math.round((day.value / maxBurn) * 100));
+              const isToday = day.date === todayIso;
+              return (
+                <div
+                  key={day.date}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '0.3rem',
+                    height: '100%',
+                    justifyContent: 'flex-end',
+                  }}
+                >
+                  <span
+                    className="tabular"
+                    style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 600 }}
+                  >
+                    {safer ? '•' : day.value}
+                  </span>
+                  <div
+                    style={{
+                      width: '100%',
+                      maxWidth: 32,
+                      height: `${hPct}%`,
+                      borderRadius: '8px 8px 4px 4px',
+                      background: isToday
+                        ? 'var(--brand)'
+                        : 'color-mix(in srgb, var(--success) 55%, var(--surface-subtle))',
+                      transition: 'height 0.3s ease',
+                    }}
+                  />
+                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                    {isToday ? 'Today' : day.date.slice(8)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="row-between" style={{ marginTop: '0.8rem', paddingTop: '0.7rem', borderTop: '1px solid var(--border)' }}>
+            <span className="row" style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>
+              <Footprints size={15} color="var(--success)" aria-hidden="true" />
+              {steps.toLocaleString()} steps · {recovery.sleepHours.toFixed(1)}h sleep
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onNavigate('coach')}
+            >
+              <Sparkles size={13} aria-hidden="true" /> Ask Coach
+            </button>
+          </div>
+        </section>
       </div>
     </div>
   );

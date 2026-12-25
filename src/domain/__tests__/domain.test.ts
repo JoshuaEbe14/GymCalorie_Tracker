@@ -3,6 +3,7 @@ import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
 import { GoalService, NutritionPlanner } from '../nutrition';
+import { estimateOneRepMax, prescribeFromOneRepMax } from '../oneRepMax';
 import { SafetyGuard } from '../safetyGuard';
 import {
   ActivityService,
@@ -470,5 +471,36 @@ describe('AICoachService Golden Safety & Grounding Suite (Section 5)', () => {
     expect(hallucinated.numericCheckPassed).toBe(false);
     expect(hallucinated.ungroundedNumbers).toContain('4321');
     expect(hallucinated.resolvedCitations.map((c) => c.ruleId)).toEqual(['JD-1']);
+  });
+});
+
+describe('1RM Load Planner (Muscle Growth, Fat Loss, Lean Bulk, Strength)', () => {
+  it('estimates 1RM via Epley formula and adjusts %1RM and sets by training goal', () => {
+    expect(estimateOneRepMax(100, 1)).toBe(100);
+    expect(estimateOneRepMax(80, 8)).toBeCloseTo(101.3, 1);
+
+    const cutPlan = prescribeFromOneRepMax(100, 'FAT_LOSS', 'HEAVY_COMPOUND');
+    const bulkPlan = prescribeFromOneRepMax(100, 'LEAN_BULK', 'HEAVY_COMPOUND');
+    const strengthPlan = prescribeFromOneRepMax(100, 'STRENGTH', 'HEAVY_COMPOUND');
+
+    expect(cutPlan.targetWeightKg).toBe(80);
+    expect(cutPlan.sets).toBeLessThan(bulkPlan.sets);
+    expect(bulkPlan.repRange[0]).toBeGreaterThanOrEqual(6);
+    expect(strengthPlan.pct1RM).toBeGreaterThan(bulkPlan.pct1RM);
+  });
+
+  it('attaches 1RM-prescribed working weights directly onto generated TrainingPlan sessions', () => {
+    const plan = TrainingPlanService.buildPlan({
+      history: defaultHistory,
+      phase: 'GAIN',
+      injuries: [],
+      availableEquipment: ['BARBELL', 'BENCH', 'DUMBBELL', 'CABLE', 'MACHINE_CHEST_PRESS', 'MACHINE_ROW', 'HACK_SQUAT', 'SEATED_LEG_CURL'],
+      activities: [],
+      oneRepMaxes: { 'ex-machine-chest-press': 100, 'ex-hack-squat': 140 },
+      goalPreset: 'LEAN_BULK',
+    });
+    const firstEx = plan.sessions[0].exercises[0];
+    expect(firstEx.prescription.targetWeightKg).toBeGreaterThan(0);
+    expect(firstEx.prescription.pct1RM).toBeGreaterThan(50);
   });
 });

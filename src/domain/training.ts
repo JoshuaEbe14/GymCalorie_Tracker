@@ -1,4 +1,9 @@
 import { EvidenceRegistry } from './evidenceRegistry';
+import {
+  prescribeFromOneRepMax,
+  resolveExerciseOneRepMax,
+  type TrainingGoalPreset,
+} from './oneRepMax';
 import type {
   Activity,
   BodyRegion,
@@ -753,7 +758,7 @@ export const TrainingPlanService = {
     );
   },
 
-  /** Builds a complete Nippard-aligned training plan with JT-4 per-session cap & JT-5 >=2x frequency */
+  /** Builds a complete Nippard-aligned training plan with JT-4 per-session cap, JT-5 >=2x frequency & 1RM-based loads */
   buildPlan(params: {
     history: TrainingHistory;
     phase: DietPhaseType;
@@ -764,6 +769,8 @@ export const TrainingPlanService = {
     startDayOffset?: number;
     recovery?: RecoveryReadiness;
     excludedExerciseIds?: string[];
+    oneRepMaxes?: Record<string, number>;
+    goalPreset?: TrainingGoalPreset;
   }): TrainingPlan {
     const { level, isReturning } = this.assessExperience(params.history);
     const mode: TrainingMode =
@@ -861,6 +868,25 @@ export const TrainingPlanService = {
           recoveryMult,
           isLegMuscle && heavyLegSport
         );
+
+        // Attach 1RM-based working load tailored to user's training goal
+        const resolved1RM = resolveExerciseOneRepMax(ex, params.oneRepMaxes ?? {});
+        const goalPreset: TrainingGoalPreset =
+          params.goalPreset ??
+          (params.phase === 'CUT'
+            ? 'FAT_LOSS'
+            : params.phase === 'GAIN'
+              ? 'LEAN_BULK'
+              : params.phase === 'RECOMP'
+                ? 'RECOMP'
+                : 'MAINTAIN');
+        const loadPlan = prescribeFromOneRepMax(resolved1RM.oneRepMaxKg, goalPreset, ex.kind);
+        prescription.oneRepMaxKg = loadPlan.oneRepMaxKg;
+        prescription.pct1RM = loadPlan.pct1RM;
+        prescription.targetWeightKg =
+          mode === 'RETURN_RAMP'
+            ? Math.max(10, Math.round((loadPlan.targetWeightKg * 0.7) / 2.5) * 2.5)
+            : loadPlan.targetWeightKg;
 
         for (const m of [...ex.primaryMuscles, ...ex.secondaryMuscles]) {
           sessionMuscleSets[m] = (sessionMuscleSets[m] ?? 0) + prescription.sets;

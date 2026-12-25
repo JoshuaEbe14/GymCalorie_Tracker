@@ -1,26 +1,29 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeftRight,
-  Building2,
-  CheckCircle2,
+  Calculator,
+  Check,
   Dumbbell,
-  Play,
   Plus,
-  ShieldAlert,
+  Settings2,
   Timer,
   Trash2,
+  Trophy,
 } from 'lucide-react';
 import { NativeBridge } from '../adapters/nativeBridge';
+import {
+  estimateOneRepMax,
+  prescribeFromOneRepMax,
+  resolveExerciseOneRepMax,
+  type TrainingGoalPreset,
+} from '../domain/oneRepMax';
 import {
   ALL_MUSCLE_GROUPS,
   EXERCISE_LIBRARY,
   InjuryScreeningService,
-  TrainingPlanService,
 } from '../domain/training';
 import type {
   BodyRegion,
-  EquipmentType,
   ExerciseReviewInput,
   LoggedSet,
   PainQuality,
@@ -29,22 +32,34 @@ import type {
 import { useApp } from '../services/appStore';
 import { ModalDialog } from './ModalDialog';
 
-const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const EQUIPMENT_TYPES: EquipmentType[] = [
-  'MACHINE_CHEST_PRESS',
-  'MACHINE_ROW',
-  'LAT_PULLDOWN',
-  'CABLE',
-  'DUMBBELL',
-  'BARBELL',
-  'BENCH',
-  'HACK_SQUAT',
-  'LEG_PRESS',
-  'SEATED_LEG_CURL',
-  'LEG_EXTENSION',
-  'PREACHER_BENCH',
-  'PULLUP_BAR',
+const GOAL_PRESETS: Array<{ id: TrainingGoalPreset; label: string; subtitle: string }> = [
+  { id: 'LEAN_BULK', label: 'Lean Bulk', subtitle: '72-76% 1RM · Higher volume' },
+  { id: 'MUSCLE_GAIN', label: 'Muscle Growth', subtitle: '65-76% 1RM · 6-12 reps' },
+  { id: 'FAT_LOSS', label: 'Fat Loss', subtitle: '75-80% 1RM · Trimmed sets' },
+  { id: 'RECOMP', label: 'Recomp', subtitle: '73-78% 1RM · Balanced' },
+  { id: 'STRENGTH', label: 'Strength', subtitle: '80-85% 1RM · 3-5 reps' },
+  { id: 'MAINTAIN', label: 'Maintain', subtitle: '70-75% 1RM · Minimal sets' },
 ];
+
+const CORE_1RM_LIFTS = [
+  'ex-barbell-bench',
+  'ex-machine-chest-press',
+  'ex-barbell-back-squat',
+  'ex-hack-squat',
+  'ex-rdl',
+  'ex-chest-supported-row',
+  'ex-lat-pulldown',
+  'ex-seated-db-ohp',
+];
+
+interface DraftSetRow {
+  id: string;
+  setType: 'WARMUP' | 'WORKING';
+  weightKg: number;
+  reps: number;
+  rir: number;
+  done: boolean;
+}
 
 export const TrainingView: React.FC = () => {
   const {
@@ -54,97 +69,164 @@ export const TrainingView: React.FC = () => {
     regenerateTrainingPlan,
     swapExerciseInPlan,
     setActiveGym,
-    addEquipmentToActiveGym,
     addActivity,
     removeActivity,
     addInjury,
     removeInjury,
     saveCompletedWorkout,
+    setOneRepMax,
+    setTrainingGoalPreset,
     openWhyDrawer,
   } = useApp();
 
-  const [subTab, setSubTab] = useState<'WORKOUT' | 'VOLUME' | 'GYMS' | 'SPORTS_INJURIES'>('WORKOUT');
+  const [tab, setTab] = useState<'WORKOUT' | 'ONE_RM' | 'VOLUME'>('WORKOUT');
   const [selectedSessionIdx, setSelectedSessionIdx] = useState(0);
-  const [loggedSets, setLoggedSets] = useState<LoggedSet[]>([]);
 
-  // Rest timer (distinct warm-up vs working rest, JT-9 / JT-13)
-  const [timerSeconds, setTimerSeconds] = useState(0);
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [timerLabel, setTimerLabel] = useState('Working Rest');
+  // Hevy-style live session rows keyed by exerciseId
+  const [sessionRows, setSessionRows] = useState<Record<string, DraftSetRow[]>>({});
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [sessionStarted, setSessionStarted] = useState(false);
 
-  // Instant swap dialog
+  // Compact rest timer
+  const [restSeconds, setRestSeconds] = useState(0);
+  const [restRunning, setRestRunning] = useState(false);
+
+  // Modals (keeps main screen super clean!)
   const [swapTargetId, setSwapTargetId] = useState<string | null>(null);
-
-  // 30-second Post-Workout Review modal
+  const [setupOpen, setSetupOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+
+  // 1RM Estimator Calculator state
+  const [calcExerciseId, setCalcExerciseId] = useState('ex-barbell-bench');
+  const [calcWeight, setCalcWeight] = useState(75);
+  const [calcReps, setCalcReps] = useState(6);
+
+  // Post-workout review state
   const [overallRpe, setOverallRpe] = useState(8);
   const [enjoyment, setEnjoyment] = useState(4);
   const [perExReview, setPerExReview] = useState<Record<string, ExerciseReviewInput>>({});
   const [swellingOrNumbness, setSwellingOrNumbness] = useState(false);
-  const [reviewResultMsg, setReviewResultMsg] = useState<string | null>(null);
 
-  // New Sport / Injury / Equipment inputs
+  // Quick setup modal inputs
   const [newSportName, setNewSportName] = useState('');
-  const [newSportFreq, setNewSportFreq] = useState(2);
   const [newInjuryRegion, setNewInjuryRegion] = useState<BodyRegion>('SHOULDER');
-  const [newInjuryNotes, setNewInjuryNotes] = useState('');
-  const [newEquipType, setNewEquipType] = useState<EquipmentType>('CABLE');
-  const [newEquipLabel, setNewEquipLabel] = useState('');
 
+  const plan = state.trainingPlan;
+  const session = plan.sessions[selectedSessionIdx] ?? plan.sessions[0];
+
+  // Build default Hevy set rows from 1RM-prescribed plan whenever session or plan changes
   useEffect(() => {
-    if (!timerRunning || timerSeconds <= 0) {
-      if (timerSeconds <= 0 && timerRunning) {
-        setTimerRunning(false);
+    if (!session) return;
+    const next: Record<string, DraftSetRow[]> = {};
+    for (const pe of session.exercises) {
+      const targetW = pe.prescription.targetWeightKg ?? 50;
+      const targetReps = pe.prescription.repRange[0];
+      const targetRir = pe.prescription.rirTarget[0];
+      next[pe.exerciseId] = Array.from({ length: pe.prescription.sets }, (_, i) => ({
+        id: `${pe.exerciseId}-s-${i + 1}`,
+        setType: 'WORKING',
+        weightKg: targetW,
+        reps: targetReps,
+        rir: targetRir,
+        done: false,
+      }));
+    }
+    setSessionRows(next);
+    setElapsedSec(0);
+    setSessionStarted(false);
+  }, [session?.id, plan.id]);
+
+  // Live session clock
+  useEffect(() => {
+    if (!sessionStarted) return;
+    const id = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [sessionStarted]);
+
+  // Rest countdown timer
+  useEffect(() => {
+    if (!restRunning || restSeconds <= 0) {
+      if (restRunning && restSeconds <= 0) {
+        setRestRunning(false);
         NativeBridge.hapticTap('MEDIUM');
       }
       return;
     }
-    const id = setInterval(() => {
-      setTimerSeconds((s) => Math.max(0, s - 1));
-    }, 1000);
+    const id = setInterval(() => setRestSeconds((s) => Math.max(0, s - 1)), 1000);
     return () => clearInterval(id);
-  }, [timerRunning, timerSeconds]);
+  }, [restRunning, restSeconds]);
 
-  const plan = state.trainingPlan;
-  const session = plan.sessions[selectedSessionIdx] ?? plan.sessions[0];
-  const warmUpSteps = session ? TrainingPlanService.warmUp(session) : [];
-  const clearanceCheck = InjuryScreeningService.requiresClearance(
-    state.injuries,
-    state.profile.safetyFlags.parqFlagged
-  );
+  const liveStats = useMemo(() => {
+    let completedSets = 0;
+    let totalVolumeKg = 0;
+    for (const rows of Object.values(sessionRows)) {
+      for (const r of rows) {
+        if (r.done) {
+          completedSets += 1;
+          if (r.setType === 'WORKING') {
+            totalVolumeKg += r.weightKg * r.reps;
+          }
+        }
+      }
+    }
+    return { completedSets, totalVolumeKg: Math.round(totalVolumeKg) };
+  }, [sessionRows]);
 
-  const startRestTimer = (seconds: number, label: string) => {
-    setTimerLabel(label);
-    setTimerSeconds(seconds);
-    setTimerRunning(true);
-    NativeBridge.hapticTap('LIGHT');
-  };
-
-  const handleLogSet = async (
-    exerciseId: string,
-    setType: 'WARMUP' | 'WORKING',
-    weightKg: number,
-    reps: number,
-    rir: number,
-    restSec: number
-  ) => {
+  const toggleSetDone = async (exerciseId: string, rowId: string, defaultRestSec: number) => {
+    setSessionStarted(true);
     await NativeBridge.hapticTap('LIGHT');
-    setLoggedSets((prev) => [
+    let becameDone = false;
+    setSessionRows((prev) => ({
       ...prev,
-      {
-        setIndex: prev.filter((s) => s.exerciseId === exerciseId).length + 1,
-        exerciseId,
-        setType,
-        weightKg,
-        reps,
-        rir,
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-    startRestTimer(setType === 'WARMUP' ? 60 : restSec, setType === 'WARMUP' ? 'Warm-Up Rest' : 'Working Rest (JT-9)');
+      [exerciseId]: (prev[exerciseId] ?? []).map((r) => {
+        if (r.id !== rowId) return r;
+        becameDone = !r.done;
+        return { ...r, done: !r.done };
+      }),
+    }));
+    if (becameDone) {
+      setRestSeconds(defaultRestSec);
+      setRestRunning(true);
+    }
   };
 
-  const openPostWorkoutReview = () => {
+  const updateRowField = (
+    exerciseId: string,
+    rowId: string,
+    field: 'weightKg' | 'reps' | 'rir',
+    value: number
+  ) => {
+    setSessionRows((prev) => ({
+      ...prev,
+      [exerciseId]: (prev[exerciseId] ?? []).map((r) =>
+        r.id === rowId ? { ...r, [field]: value } : r
+      ),
+    }));
+  };
+
+  const addSetRow = (exerciseId: string, setType: 'WARMUP' | 'WORKING') => {
+    setSessionRows((prev) => {
+      const existing = prev[exerciseId] ?? [];
+      const last = existing[existing.length - 1];
+      const nextRow: DraftSetRow = {
+        id: `${exerciseId}-${Date.now()}`,
+        setType,
+        weightKg:
+          setType === 'WARMUP'
+            ? Math.max(10, Math.round(((last?.weightKg ?? 40) * 0.6) / 2.5) * 2.5)
+            : last?.weightKg ?? 40,
+        reps: setType === 'WARMUP' ? 8 : last?.reps ?? 8,
+        rir: setType === 'WARMUP' ? 4 : last?.rir ?? 2,
+        done: false,
+      };
+      return {
+        ...prev,
+        [exerciseId]: setType === 'WARMUP' ? [nextRow, ...existing] : [...existing, nextRow],
+      };
+    });
+  };
+
+  const openFinishReview = () => {
     if (!session) return;
     const defaults: Record<string, ExerciseReviewInput> = {};
     for (const pe of session.exercises) {
@@ -161,17 +243,34 @@ export const TrainingView: React.FC = () => {
     setReviewOpen(true);
   };
 
-  const submitPostWorkoutReview = (e: React.FormEvent) => {
+  const handleCompleteWorkout = (e: React.FormEvent) => {
     e.preventDefault();
     if (!session) return;
-    const outcome = saveCompletedWorkout(
+    const completedSets: LoggedSet[] = [];
+    for (const [exerciseId, rows] of Object.entries(sessionRows)) {
+      rows
+        .filter((r) => r.done)
+        .forEach((r, idx) => {
+          completedSets.push({
+            setIndex: idx + 1,
+            exerciseId,
+            setType: r.setType,
+            weightKg: r.weightKg,
+            reps: r.reps,
+            rir: r.rir,
+            timestamp: new Date().toISOString(),
+          });
+        });
+    }
+
+    saveCompletedWorkout(
       {
         sessionId: session.id,
         sessionLabel: session.label,
         date: todayIso,
         gymId: activeGym.id,
-        sets: loggedSets,
-        durationMinutes: session.estimatedMinutes,
+        sets: completedSets,
+        durationMinutes: Math.max(1, Math.round(elapsedSec / 60) || session.estimatedMinutes),
       },
       {
         sessionId: session.id,
@@ -182,9 +281,9 @@ export const TrainingView: React.FC = () => {
         swellingOrNumbness,
       }
     );
-    setReviewResultMsg(outcome.messages.join(' '));
-    setLoggedSets([]);
     setReviewOpen(false);
+    setSessionStarted(false);
+    setElapsedSec(0);
   };
 
   const swapAlternatives = swapTargetId
@@ -195,212 +294,455 @@ export const TrainingView: React.FC = () => {
       )
     : [];
 
+  const estimatedCalc1RM = estimateOneRepMax(calcWeight, calcReps);
+
   return (
-    <div className="stack" style={{ gap: '1rem' }}>
-      {/* Header & Split Controls */}
-      <section className="card">
-        <div className="row-between" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <div className="row-wrap" style={{ marginBottom: '0.3rem' }}>
-              <span className="badge badge-brand">{plan.splitName}</span>
-              <span className="badge">Mode: {plan.mode}</span>
-              <span className="badge">Gym: {activeGym.name}</span>
-            </div>
-            <h1 className="card-title" style={{ fontSize: '1.25rem' }}>
-              Science-Based Hypertrophy &amp; Strength Engine
-            </h1>
-            <p className="card-subtitle">
-              JT-1 hard-set volume · JT-12 stretch &amp; comfort ranking · JT-17 sport separation
-            </p>
-          </div>
+    <div className="stack" style={{ gap: '1.1rem' }}>
+      {/* Clean Hevy Header */}
+      <div className="row-between" style={{ flexWrap: 'wrap' }}>
+        <div>
+          <h1 className="page-title">Workout</h1>
+          <p className="card-subtitle">
+            {plan.splitName} · {state.trainingGoalPreset.replace(/_/g, ' ')} · {activeGym.name}
+          </p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSetupOpen(true)}>
+          <Settings2 size={15} aria-hidden="true" /> Split &amp; Gym
+        </button>
+      </div>
+
+      {/* 3-Way Segmented Control */}
+      <div className="segmented" role="group" aria-label="Training sections">
+        <button type="button" aria-pressed={tab === 'WORKOUT'} onClick={() => setTab('WORKOUT')}>
+          <Dumbbell size={14} aria-hidden="true" /> Active Workout
+        </button>
+        <button type="button" aria-pressed={tab === 'ONE_RM'} onClick={() => setTab('ONE_RM')}>
+          <Trophy size={14} aria-hidden="true" /> 1RM &amp; Goal Planner
+        </button>
+        <button type="button" aria-pressed={tab === 'VOLUME'} onClick={() => setTab('VOLUME')}>
+          Weekly Volume
+        </button>
+      </div>
+
+      {/* TAB 1: HEVY-INSPIRED ACTIVE WORKOUT LOGGER */}
+      {tab === 'WORKOUT' && session && (
+        <div className="stack" style={{ gap: '0.95rem' }}>
+          {/* Routine Picker Pills */}
           <div className="row-wrap">
-            {(['STANDARD', 'MINIMALIST', 'RETURN_RAMP'] as TrainingMode[]).map((m) => (
+            {plan.sessions.map((s, idx) => (
               <button
-                key={m}
+                key={s.id}
                 type="button"
-                className={`btn btn-sm ${plan.mode === m ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => regenerateTrainingPlan({ modeOverride: m })}
+                className={`btn btn-sm ${idx === selectedSessionIdx ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setSelectedSessionIdx(idx)}
               >
-                {m === 'MINIMALIST' ? 'Minimalist (<45m)' : m === 'RETURN_RAMP' ? 'Return Ramp' : 'Standard'}
+                {s.label}
               </button>
             ))}
           </div>
-        </div>
 
-        <div className="segmented" style={{ marginTop: '0.85rem' }}>
-          <button type="button" aria-pressed={subTab === 'WORKOUT'} onClick={() => setSubTab('WORKOUT')}>
-            <Dumbbell size={14} aria-hidden="true" /> Active Workout
-          </button>
-          <button type="button" aria-pressed={subTab === 'VOLUME'} onClick={() => setSubTab('VOLUME')}>
-            Weekly Volume (JT-1)
-          </button>
-          <button type="button" aria-pressed={subTab === 'GYMS'} onClick={() => setSubTab('GYMS')}>
-            <Building2 size={14} aria-hidden="true" /> Gyms ({state.gyms.length})
-          </button>
-          <button type="button" aria-pressed={subTab === 'SPORTS_INJURIES'} onClick={() => setSubTab('SPORTS_INJURIES')}>
-            <ShieldAlert size={14} aria-hidden="true" /> Sports &amp; Injuries ({state.injuries.length})
-          </button>
-        </div>
-      </section>
-
-      {clearanceCheck.required && (
-        <div className="caution-box">
-          <div className="row">
-            <AlertTriangle size={18} aria-hidden="true" />
-            <strong>Clinician Clearance Notice</strong>
-          </div>
-          <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.2rem' }}>
-            {clearanceCheck.reasons.map((r) => (
-              <li key={r}>{r}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {reviewResultMsg && (
-        <div className="notice-box row-between" style={{ flexWrap: 'wrap' }}>
-          <span>{reviewResultMsg}</span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
-            Inspect DecisionRecord
-          </button>
-        </div>
-      )}
-
-      {plan.sportNotes.length > 0 && (
-        <div className="notice-box">
-          <strong>Concurrent Sport Integration (JT-17):</strong> {plan.sportNotes.join(' ')}
-        </div>
-      )}
-
-      {/* SUBTAB 1: ACTIVE WORKOUT LOGGER */}
-      {subTab === 'WORKOUT' && session && (
-        <div className="stack">
-          {/* Session Picker + Non-Monday Start Offset */}
-          <div className="card row-between" style={{ flexWrap: 'wrap' }}>
-            <div className="row-wrap">
-              {plan.sessions.map((s, idx) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`btn btn-sm ${idx === selectedSessionIdx ? 'btn-primary' : 'btn-ghost'}`}
-                  onClick={() => setSelectedSessionIdx(idx)}
-                >
-                  {DAYS_OF_WEEK[s.dayIndex]}: {s.label}
-                </button>
-              ))}
-            </div>
-            <div className="row">
-              <label htmlFor="start-day-offset" className="metric-label">
-                Week starts:
-              </label>
-              <select
-                id="start-day-offset"
-                value={plan.startDayOffset}
-                onChange={(e) => regenerateTrainingPlan({ startDayOffset: Number(e.target.value) })}
-                style={{ width: 'auto', minHeight: 38, padding: '0.25rem 0.5rem' }}
-              >
-                {DAYS_OF_WEEK.map((d, i) => (
-                  <option key={d} value={i}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Floating / Inline Rest Timer */}
-          <div className="card row-between" style={{ flexWrap: 'wrap', background: 'var(--surface-subtle)' }}>
-            <div className="row">
-              <Timer size={20} color="var(--brand)" aria-hidden="true" />
+          {/* Sticky Hevy Live Session Header */}
+          <div className="hevy-session-bar">
+            <div className="hevy-stat-pair">
               <div>
-                <strong>{timerLabel}</strong>
-                <div className="card-subtitle">
-                  Compounds: 3-5 min · Isolations: 1-2 min (JT-9)
+                <div className="hevy-stat-label">Duration</div>
+                <div className="hevy-stat-val">
+                  {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
                 </div>
               </div>
+              <div>
+                <div className="hevy-stat-label">Volume</div>
+                <div className="hevy-stat-val">{liveStats.totalVolumeKg.toLocaleString()} kg</div>
+              </div>
+              <div>
+                <div className="hevy-stat-label">Sets</div>
+                <div className="hevy-stat-val">{liveStats.completedSets}</div>
+              </div>
             </div>
-            <div className="row-wrap">
-              <span className="metric-value" style={{ fontSize: '1.45rem', minWidth: 74, textAlign: 'center' }}>
-                {Math.floor(timerSeconds / 60)}:{String(timerSeconds % 60).padStart(2, '0')}
-              </span>
-              <button type="button" className="btn btn-sm" onClick={() => startRestTimer(90, 'Isolation Rest')}>
-                1:30
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => startRestTimer(180, 'Compound Rest')}>
-                3:00
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setTimerRunning(false);
-                  setTimerSeconds(0);
-                }}
-              >
-                Reset
+
+            <div className="row">
+              {restSeconds > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm tabular"
+                  onClick={() => {
+                    setRestRunning(false);
+                    setRestSeconds(0);
+                  }}
+                  title="Tap to clear rest timer"
+                >
+                  <Timer size={14} color="var(--brand)" aria-hidden="true" />
+                  {Math.floor(restSeconds / 60)}:{String(restSeconds % 60).padStart(2, '0')}
+                </button>
+              )}
+              <button type="button" className="btn btn-primary btn-sm" onClick={openFinishReview}>
+                Finish
               </button>
             </div>
           </div>
 
-          {/* Warm-Up Protocol (JT-13) */}
-          <div className="card">
-            <h2 className="card-title">Warm-Up Protocol (JT-13)</h2>
-            <ul style={{ margin: '0.45rem 0 0', paddingLeft: '1.2rem', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-              {warmUpSteps.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Exercise Cards */}
+          {/* Hevy Exercise Cards */}
           {session.exercises.map((pe) => {
             const ex = EXERCISE_LIBRARY.find((e) => e.id === pe.exerciseId);
             if (!ex) return null;
-            const exLogs = loggedSets.filter((s) => s.exerciseId === ex.id);
+            const rows = sessionRows[ex.id] ?? [];
+            let workingCounter = 0;
+
             return (
-              <ExerciseLoggerCard
-                key={ex.id}
-                exerciseName={ex.name}
-                tier={ex.nippardTier}
-                muscles={[...ex.primaryMuscles, ...ex.secondaryMuscles]}
-                prescription={pe.prescription}
-                supersetGroup={pe.supersetGroup}
-                notes={pe.notes}
-                loggedSets={exLogs}
-                onLogSet={(setType, w, r, rir) =>
-                  handleLogSet(ex.id, setType, w, r, rir, pe.prescription.restSeconds[0])
-                }
-                onOpenSwap={() => setSwapTargetId(ex.id)}
-              />
+              <article key={ex.id} className="card">
+                <div className="row-between" style={{ marginBottom: '0.65rem', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--brand)' }}>
+                      {ex.name}
+                    </div>
+                    <div className="row-wrap" style={{ marginTop: '0.25rem' }}>
+                      <span className="badge">
+                        {ex.primaryMuscles[0].replace(/_/g, ' ')}
+                      </span>
+                      {pe.prescription.pct1RM && pe.prescription.oneRepMaxKg && (
+                        <span className="badge badge-brand tabular">
+                          {pe.prescription.pct1RM}% of {pe.prescription.oneRepMaxKg}kg 1RM
+                        </span>
+                      )}
+                      <span className="badge tabular">
+                        Rest {Math.round(pe.prescription.restSeconds[0] / 60)}m
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setSwapTargetId(ex.id)}
+                  >
+                    <ArrowLeftRight size={14} aria-hidden="true" /> Swap
+                  </button>
+                </div>
+
+                {/* Tabular Set Header */}
+                <div className="hevy-set-grid hevy-set-header">
+                  <span>Set</span>
+                  <span>Target</span>
+                  <span style={{ textAlign: 'center' }}>KG</span>
+                  <span style={{ textAlign: 'center' }}>Reps</span>
+                  <span className="hevy-rir-col" style={{ textAlign: 'center' }}>
+                    RIR
+                  </span>
+                  <span style={{ textAlign: 'center' }}>✓</span>
+                </div>
+
+                {/* Tabular Set Rows */}
+                <div className="stack" style={{ gap: '0.35rem' }}>
+                  {rows.map((row) => {
+                    if (row.setType === 'WORKING') workingCounter += 1;
+                    return (
+                      <div
+                        key={row.id}
+                        className={`hevy-set-grid hevy-set-row ${row.done ? 'done' : ''}`}
+                      >
+                        <span
+                          className={`set-badge-pill ${row.setType === 'WARMUP' ? 'warmup' : ''}`}
+                        >
+                          {row.setType === 'WARMUP' ? 'W' : workingCounter}
+                        </span>
+
+                        <span
+                          className="tabular"
+                          style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 600 }}
+                        >
+                          {row.setType === 'WARMUP'
+                            ? 'Warm-up'
+                            : `${pe.prescription.targetWeightKg ?? row.weightKg}kg × ${pe.prescription.repRange[0]}-${pe.prescription.repRange[1]}`}
+                        </span>
+
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="2.5"
+                          aria-label={`${ex.name} weight kg`}
+                          className="hevy-cell-input"
+                          value={row.weightKg}
+                          onChange={(e) =>
+                            updateRowField(ex.id, row.id, 'weightKg', Number(e.target.value))
+                          }
+                        />
+
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          aria-label={`${ex.name} reps`}
+                          className="hevy-cell-input"
+                          value={row.reps}
+                          onChange={(e) =>
+                            updateRowField(ex.id, row.id, 'reps', Number(e.target.value))
+                          }
+                        />
+
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={5}
+                          aria-label={`${ex.name} RIR`}
+                          className="hevy-cell-input hevy-rir-col"
+                          value={row.rir}
+                          onChange={(e) =>
+                            updateRowField(ex.id, row.id, 'rir', Number(e.target.value))
+                          }
+                        />
+
+                        <button
+                          type="button"
+                          className={`hevy-check-btn ${row.done ? 'done' : ''}`}
+                          aria-label={row.done ? 'Mark set incomplete' : 'Complete set'}
+                          aria-pressed={row.done}
+                          onClick={() =>
+                            toggleSetDone(
+                              ex.id,
+                              row.id,
+                              row.setType === 'WARMUP' ? 60 : pe.prescription.restSeconds[0]
+                            )
+                          }
+                        >
+                          <Check size={16} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="row" style={{ marginTop: '0.7rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => addSetRow(ex.id, 'WORKING')}
+                  >
+                    <Plus size={14} aria-hidden="true" /> Add Set
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => addSetRow(ex.id, 'WARMUP')}
+                  >
+                    + Warm-Up
+                  </button>
+                </div>
+              </article>
             );
           })}
-
-          <button type="button" className="btn btn-primary" onClick={openPostWorkoutReview}>
-            <CheckCircle2 size={18} aria-hidden="true" /> Finish Session &amp; 30-Second Review
-          </button>
         </div>
       )}
 
-      {/* SUBTAB 2: WEEKLY VOLUME PER MUSCLE (JT-1) */}
-      {subTab === 'VOLUME' && (
+      {/* TAB 2: 1-REP MAX (1RM) & GOAL-BASED LOAD PLANNER */}
+      {tab === 'ONE_RM' && (
+        <div className="stack" style={{ gap: '1.1rem' }}>
+          {/* Training Goal Selector */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Choose Training Goal</h2>
+                <p className="card-subtitle">
+                  Automatically scales % of 1RM, working weight (kg), rep ranges, and sets across
+                  your entire plan.
+                </p>
+              </div>
+            </div>
+            <div className="grid-3">
+              {GOAL_PRESETS.map((preset) => {
+                const active = state.trainingGoalPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setTrainingGoalPreset(preset.id)}
+                    style={{
+                      textAlign: 'start',
+                      padding: '0.8rem 0.95rem',
+                      borderRadius: 14,
+                      border: `1.5px solid ${active ? 'var(--brand)' : 'var(--border)'}`,
+                      background: active
+                        ? 'color-mix(in srgb, var(--brand) 10%, var(--surface))'
+                        : 'var(--surface)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '0.94rem' }}>{preset.label}</div>
+                    <div className="card-subtitle" style={{ fontSize: '0.78rem' }}>
+                      {preset.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 1RM Estimator Calculator (from weight x reps) */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  <Calculator size={16} aria-hidden="true" /> Don’t Know Your 1RM? Calculate It
+                </h2>
+                <p className="card-subtitle">
+                  Enter any recent hard set (weight &times; reps) to estimate your 1RM and apply it
+                  directly.
+                </p>
+              </div>
+              <span className="badge badge-brand tabular" style={{ fontSize: '0.85rem' }}>
+                Est. 1RM: {estimatedCalc1RM} kg
+              </span>
+            </div>
+
+            <div className="grid-3">
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="calc-ex">Exercise</label>
+                <select
+                  id="calc-ex"
+                  value={calcExerciseId}
+                  onChange={(e) => setCalcExerciseId(e.target.value)}
+                >
+                  {CORE_1RM_LIFTS.map((id) => {
+                    const ex = EXERCISE_LIBRARY.find((e) => e.id === id);
+                    return (
+                      <option key={id} value={id}>
+                        {ex?.name ?? id}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="calc-w">Weight Lifted (kg)</label>
+                <input
+                  id="calc-w"
+                  type="number"
+                  step="2.5"
+                  min={5}
+                  value={calcWeight}
+                  onChange={(e) => setCalcWeight(Number(e.target.value))}
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="calc-r">Reps Completed</label>
+                <input
+                  id="calc-r"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={calcReps}
+                  onChange={(e) => setCalcReps(Number(e.target.value))}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ marginTop: '0.85rem' }}
+              onClick={() => setOneRepMax(calcExerciseId, estimatedCalc1RM)}
+            >
+              Apply {estimatedCalc1RM} kg 1RM to Plan
+            </button>
+          </section>
+
+          {/* Direct 1RM Table + Instant Goal Prescription */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Your 1RM &amp; Prescribed Working Loads</h2>
+                <p className="card-subtitle">
+                  Edit any 1RM below to update your target working weights for{' '}
+                  <strong>{state.trainingGoalPreset.replace(/_/g, ' ')}</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="stack" style={{ gap: '0.55rem' }}>
+              {CORE_1RM_LIFTS.map((id) => {
+                const ex = EXERCISE_LIBRARY.find((e) => e.id === id);
+                if (!ex) return null;
+                const resolved = resolveExerciseOneRepMax(ex, state.oneRepMaxes);
+                const rx = prescribeFromOneRepMax(
+                  resolved.oneRepMaxKg,
+                  state.trainingGoalPreset,
+                  ex.kind
+                );
+                return (
+                  <div
+                    key={id}
+                    className="row-between"
+                    style={{
+                      flexWrap: 'wrap',
+                      padding: '0.7rem 0.9rem',
+                      borderRadius: 12,
+                      background: 'var(--surface-subtle)',
+                    }}
+                  >
+                    <div style={{ minWidth: 180 }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{ex.name}</div>
+                      <div className="card-subtitle tabular">
+                        Plan: <strong style={{ color: 'var(--brand)' }}>{rx.targetWeightKg} kg</strong>{' '}
+                        ({rx.pct1RM}% 1RM) · {rx.sets} sets &times; {rx.repRange[0]}-{rx.repRange[1]}{' '}
+                        reps
+                      </div>
+                    </div>
+                    <div className="row">
+                      <label htmlFor={`rm-${id}`} className="metric-label">
+                        1RM (kg)
+                      </label>
+                      <input
+                        id={`rm-${id}`}
+                        type="number"
+                        step="2.5"
+                        min={10}
+                        max={400}
+                        defaultValue={resolved.oneRepMaxKg}
+                        key={`${id}-${resolved.oneRepMaxKg}`}
+                        onBlur={(e) => {
+                          const v = Number(e.target.value);
+                          if (v >= 10 && v !== resolved.oneRepMaxKg) setOneRepMax(id, v);
+                        }}
+                        style={{ width: 90, minHeight: 38, textAlign: 'center', fontWeight: 700 }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: WEEKLY MUSCLE VOLUME */}
+      {tab === 'VOLUME' && (
         <section className="card">
-          <h2 className="card-title">Weekly Hard Sets per Muscle (JT-1 Full-Count Method)</h2>
-          <p className="card-subtitle" style={{ marginBottom: '0.9rem' }}>
-            Target: Beginner 4-12 · Intermediate 8-15 · Advanced 12-20 sets/wk (JT-2). Per-session
-            capped at &lt;=10 sets/muscle (JT-4).
-          </p>
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Weekly Hard Sets per Muscle</h2>
+              <p className="card-subtitle">
+                Counts both direct and synergist sets across your current split
+              </p>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => openWhyDrawer()}>
+              Evidence
+            </button>
+          </div>
           <div className="grid-2">
             {ALL_MUSCLE_GROUPS.map((m) => {
               const sets = plan.weeklySetsPerMuscle[m] ?? 0;
               const pct = Math.min(100, Math.round((sets / 20) * 100));
               return (
-                <div key={m}>
-                  <div className="row-between" style={{ marginBottom: '0.25rem' }}>
-                    <strong style={{ fontSize: '0.88rem' }}>{m.replace(/_/g, ' ')}</strong>
-                    <span className="badge">{sets} hard sets/wk</span>
+                <div key={m} className="macro-bar-row">
+                  <div className="macro-bar-header">
+                    <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+                      {m.replace(/_/g, ' ')}
+                    </span>
+                    <span className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                      <strong style={{ color: 'var(--text)' }}>{sets}</strong> sets/wk
+                    </span>
                   </div>
-                  <div className="progress-track">
-                    <div className="progress-fill" style={{ width: `${pct}%` }} />
+                  <div className="macro-bar-track">
+                    <div className="macro-bar-fill" style={{ width: `${pct}%`, background: 'var(--brand)' }} />
                   </div>
                 </div>
               );
@@ -409,294 +751,206 @@ export const TrainingView: React.FC = () => {
         </section>
       )}
 
-      {/* SUBTAB 3: MULTI-GYM EQUIPMENT PROFILES */}
-      {subTab === 'GYMS' && (
-        <section className="card stack">
-          <h2 className="card-title">Multi-Gym Profiles (Commercial, Home, Travel)</h2>
-          <p className="card-subtitle">
-            Switching gyms automatically filters your plan to available machines and preserves
-            per-machine PR context.
-          </p>
-          <div className="row-wrap">
-            {state.gyms.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                className={`btn ${g.isActive ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setActiveGym(g.id)}
-              >
-                {g.name} ({g.equipment.length} items)
-              </button>
-            ))}
+      {/* Split, Gym, Sports & Injuries Modal (keeps main screen super clean!) */}
+      <ModalDialog open={setupOpen} onClose={() => setSetupOpen(false)} title="Split, Gym & Recovery Setup">
+        <div className="stack">
+          <div>
+            <strong style={{ fontSize: '0.88rem' }}>Training Mode</strong>
+            <div className="row-wrap" style={{ marginTop: '0.4rem' }}>
+              {(['STANDARD', 'MINIMALIST', 'RETURN_RAMP'] as TrainingMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn btn-sm ${plan.mode === m ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => regenerateTrainingPlan({ modeOverride: m })}
+                >
+                  {m === 'MINIMALIST' ? 'Minimalist (<45m)' : m === 'RETURN_RAMP' ? 'Return Ramp' : 'Standard'}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="row-wrap">
-            {activeGym.equipment.map((eq) => (
-              <span key={eq.id} className="badge">
-                {eq.name} {eq.customLabel ? `(${eq.customLabel})` : ''}
-              </span>
-            ))}
+          <div>
+            <strong style={{ fontSize: '0.88rem' }}>Active Gym Profile</strong>
+            <div className="row-wrap" style={{ marginTop: '0.4rem' }}>
+              {state.gyms.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={`btn btn-sm ${g.isActive ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setActiveGym(g.id)}
+                >
+                  {g.name} ({g.equipment.length})
+                </button>
+              ))}
+            </div>
           </div>
 
           <hr className="divider" />
-          <form
-            className="grid-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              addEquipmentToActiveGym(
-                newEquipType,
-                newEquipLabel.trim() || newEquipType.replace(/_/g, ' ')
-              );
-              setNewEquipLabel('');
-            }}
-          >
-            <div className="field">
-              <label htmlFor="eq-type-sel">Equipment Taxonomy</label>
-              <select
-                id="eq-type-sel"
-                value={newEquipType}
-                onChange={(e) => setNewEquipType(e.target.value as EquipmentType)}
-              >
-                {EQUIPMENT_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t.replace(/_/g, ' ')}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="eq-custom-name">Machine Name / Photo ID Label</label>
-              <input
-                id="eq-custom-name"
-                type="text"
-                placeholder="e.g., LifeFitness Pulldown #2"
-                value={newEquipLabel}
-                onChange={(e) => setNewEquipLabel(e.target.value)}
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ alignSelf: 'center' }}>
-              <Plus size={15} aria-hidden="true" /> Add to {activeGym.name}
-            </button>
-          </form>
-        </section>
-      )}
 
-      {/* SUBTAB 4: SPORTS & INJURIES */}
-      {subTab === 'SPORTS_INJURIES' && (
-        <div className="grid-2">
-          <section className="card stack">
-            <h2 className="card-title">Concurrent Sports &amp; Cardio (JT-17)</h2>
+          <div>
+            <strong style={{ fontSize: '0.88rem' }}>Concurrent Sports</strong>
             {state.activities.map((a) => (
-              <div key={a.id} className="row-between" style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--border)' }}>
-                <div>
-                  <strong>{a.name}</strong>
-                  <div className="card-subtitle">
-                    {a.typicalSessionsPerWeek}x/wk · {a.typicalMinutes} min · Impact: {a.impactLevel}
-                  </div>
-                </div>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeActivity(a.id)} aria-label={`Remove ${a.name}`}>
-                  <Trash2 size={14} aria-hidden="true" />
+              <div key={a.id} className="row-between" style={{ padding: '0.35rem 0' }}>
+                <span style={{ fontSize: '0.88rem' }}>
+                  {a.name} ({a.typicalSessionsPerWeek}x/wk)
+                </span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeActivity(a.id)}>
+                  <Trash2 size={13} aria-hidden="true" />
                 </button>
               </div>
             ))}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newSportName.trim()) return;
-                addActivity({
-                  name: newSportName.trim(),
-                  category: 'TEAM_SPORT',
-                  typicalSessionsPerWeek: newSportFreq,
-                  typicalMinutes: 45,
-                  impactLevel: 'HIGH',
-                  musclesTaxed: ['QUADS', 'HAMSTRINGS', 'CALVES'],
-                });
-                setNewSportName('');
-              }}
-              className="stack"
-            >
-              <div className="field">
-                <label htmlFor="sport-add-name">Add Sport / Hobby</label>
-                <input id="sport-add-name" type="text" placeholder="Soccer, Ultimate Frisbee, Cycling..." value={newSportName} onChange={(e) => setNewSportName(e.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="sport-add-freq">Sessions / Week</label>
-                <input id="sport-add-freq" type="number" min={1} max={10} value={newSportFreq} onChange={(e) => setNewSportFreq(Number(e.target.value))} />
-              </div>
-              <button type="submit" className="btn btn-primary btn-sm">
-                Add Sport &amp; Adjust Leg Volume
+            <div className="row" style={{ marginTop: '0.35rem' }}>
+              <input
+                type="text"
+                placeholder="Add sport (e.g. Soccer, Swimming)"
+                value={newSportName}
+                onChange={(e) => setNewSportName(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  if (!newSportName.trim()) return;
+                  addActivity({
+                    name: newSportName.trim(),
+                    category: 'TEAM_SPORT',
+                    typicalSessionsPerWeek: 2,
+                    typicalMinutes: 45,
+                    impactLevel: 'HIGH',
+                    musclesTaxed: ['QUADS', 'HAMSTRINGS', 'CALVES'],
+                  });
+                  setNewSportName('');
+                }}
+              >
+                Add
               </button>
-            </form>
-          </section>
+            </div>
+          </div>
 
-          <section className="card stack">
-            <h2 className="card-title">Active Injury Records (JT-12)</h2>
-            {state.injuries.length === 0 ? (
-              <p className="card-subtitle">No active injuries logged.</p>
-            ) : (
-              state.injuries.map((inj) => (
-                <div key={inj.id} className="row-between" style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--border)' }}>
-                  <div>
-                    <strong>{inj.bodyRegion.replace(/_/g, ' ')}</strong>{' '}
-                    <span className="badge badge-warm">{inj.status}</span>
-                    {inj.notes && <div className="card-subtitle">{inj.notes}</div>}
-                  </div>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeInjury(inj.id)} aria-label={`Clear ${inj.bodyRegion}`}>
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
-                </div>
-              ))
-            )}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                addInjury({
-                  bodyRegion: newInjuryRegion,
-                  side: 'BOTH',
-                  status: 'ACTIVE',
-                  professionallyDiagnosed: false,
-                  painfulMovements: [],
-                  notes: newInjuryNotes.trim() || undefined,
-                });
-                setNewInjuryNotes('');
-              }}
-              className="stack"
-            >
-              <div className="field">
-                <label htmlFor="inj-region-sel">Joint / Region</label>
-                <select id="inj-region-sel" value={newInjuryRegion} onChange={(e) => setNewInjuryRegion(e.target.value as BodyRegion)}>
-                  {(['SHOULDER', 'LOWER_BACK', 'KNEE', 'ELBOW', 'WRIST', 'HIP', 'ANKLE'] as BodyRegion[]).map((r) => (
-                    <option key={r} value={r}>
-                      {r.replace(/_/g, ' ')}
-                    </option>
-                  ))}
-                </select>
+          <hr className="divider" />
+
+          <div>
+            <strong style={{ fontSize: '0.88rem' }}>Active Injuries (Auto-Filters Exercises)</strong>
+            {state.injuries.map((inj) => (
+              <div key={inj.id} className="row-between" style={{ padding: '0.35rem 0' }}>
+                <span style={{ fontSize: '0.88rem' }}>{inj.bodyRegion.replace(/_/g, ' ')}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeInjury(inj.id)}>
+                  <Trash2 size={13} aria-hidden="true" />
+                </button>
               </div>
-              <div className="field">
-                <label htmlFor="inj-notes-in">Painful Movements / Notes</label>
-                <input id="inj-notes-in" type="text" placeholder="e.g., Overhead pressing feels pinchy" value={newInjuryNotes} onChange={(e) => setNewInjuryNotes(e.target.value)} />
-              </div>
-              <button type="submit" className="btn btn-primary btn-sm">
-                Add Injury &amp; Auto-Filter Exercises
+            ))}
+            <div className="row" style={{ marginTop: '0.35rem' }}>
+              <select
+                value={newInjuryRegion}
+                onChange={(e) => setNewInjuryRegion(e.target.value as BodyRegion)}
+              >
+                {(['SHOULDER', 'LOWER_BACK', 'KNEE', 'ELBOW', 'WRIST', 'HIP'] as BodyRegion[]).map((r) => (
+                  <option key={r} value={r}>
+                    {r.replace(/_/g, ' ')}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() =>
+                  addInjury({
+                    bodyRegion: newInjuryRegion,
+                    side: 'BOTH',
+                    status: 'ACTIVE',
+                    professionallyDiagnosed: false,
+                    painfulMovements: [],
+                  })
+                }
+              >
+                Filter
               </button>
-            </form>
-          </section>
+            </div>
+          </div>
         </div>
-      )}
+      </ModalDialog>
 
-      {/* Instant Machine Swap Modal */}
+      {/* Instant Exercise Swap Modal */}
       <ModalDialog
         open={Boolean(swapTargetId)}
         onClose={() => setSwapTargetId(null)}
-        title="Instant Machine / Comfort Swap (JT-12)"
+        title="Swap Exercise"
       >
-        <p className="card-subtitle">
-          Matched to your active gym ({activeGym.name}) &amp; injury screen, ranked by stretch
-          tension, joint comfort, and progressability.
-        </p>
-        {swapAlternatives.length === 0 ? (
-          <p className="card-subtitle">No alternatives available with current gym equipment.</p>
-        ) : (
-          <div className="stack">
-            {swapAlternatives.map((alt) => (
-              <div key={alt.id} className="card">
-                <div className="row-between">
-                  <strong>{alt.name}</strong>
-                  <span className="badge badge-brand">{alt.nippardTier ?? 'A'}-Tier</span>
-                </div>
-                <div className="card-subtitle" style={{ margin: '0.25rem 0 0.6rem' }}>
-                  Stretch: {alt.stretchTensionScore}/10 · Progressability: {alt.progressabilityScore}/10 ·{' '}
-                  {alt.failureSafe ? 'Failure-safe machine/cable' : 'Keep 1-2 RIR'}
-                </div>
-                <div className="row-wrap">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      if (swapTargetId) swapExerciseInPlan(swapTargetId, alt.id, 'PERMANENT');
-                      setSwapTargetId(null);
-                    }}
-                  >
-                    Swap Permanently
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => {
-                      if (swapTargetId) swapExerciseInPlan(swapTargetId, alt.id, 'THIS_SESSION_ONLY');
-                      setSwapTargetId(null);
-                    }}
-                  >
-                    This Session Only
-                  </button>
+        <div className="stack">
+          {swapAlternatives.map((alt) => (
+            <div key={alt.id} className="row-between card card-compact">
+              <div>
+                <strong>{alt.name}</strong>
+                <div className="card-subtitle">
+                  Stretch {alt.stretchTensionScore}/10 · {alt.nippardTier ?? 'A'}-Tier
                 </div>
               </div>
-            ))}
-          </div>
-        )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  if (swapTargetId) swapExerciseInPlan(swapTargetId, alt.id, 'PERMANENT');
+                  setSwapTargetId(null);
+                }}
+              >
+                Use Swap
+              </button>
+            </div>
+          ))}
+        </div>
       </ModalDialog>
 
       {/* 30-Second Post-Workout Review Modal */}
       <ModalDialog
         open={reviewOpen}
         onClose={() => setReviewOpen(false)}
-        title="30-Second Post-Workout Check-In"
+        title="Finish Workout — Quick Check-In"
       >
-        <form onSubmit={submitPostWorkoutReview} className="stack">
+        <form onSubmit={handleCompleteWorkout} className="stack">
+          <div className="notice-box tabular">
+            Completed <strong>{liveStats.completedSets} sets</strong> · Total Volume{' '}
+            <strong>{liveStats.totalVolumeKg.toLocaleString()} kg</strong>
+          </div>
+
           <div className="grid-2">
             <div className="field">
-              <label htmlFor="rev-rpe">Overall Session RPE (1-10)</label>
-              <input id="rev-rpe" type="number" min={1} max={10} value={overallRpe} onChange={(e) => setOverallRpe(Number(e.target.value))} />
+              <label htmlFor="f-rpe">Overall Effort (RPE 1-10)</label>
+              <input id="f-rpe" type="number" min={1} max={10} value={overallRpe} onChange={(e) => setOverallRpe(Number(e.target.value))} />
             </div>
             <div className="field">
-              <label htmlFor="rev-enj">Enjoyment (1-5)</label>
-              <input id="rev-enj" type="number" min={1} max={5} value={enjoyment} onChange={(e) => setEnjoyment(Number(e.target.value))} />
+              <label htmlFor="f-enj">Enjoyment (1-5)</label>
+              <input id="f-enj" type="number" min={1} max={5} value={enjoyment} onChange={(e) => setEnjoyment(Number(e.target.value))} />
             </div>
           </div>
 
           <fieldset>
-            <legend>Per-Exercise Comfort (DOMS vs Sharp Joint Pain)</legend>
+            <legend>Joint Comfort Check</legend>
             <div className="stack">
               {Object.values(perExReview).map((item) => {
                 const exName = EXERCISE_LIBRARY.find((e) => e.id === item.exerciseId)?.name ?? item.exerciseId;
                 return (
-                  <div key={item.exerciseId} style={{ paddingBottom: '0.5rem', borderBottom: '1px solid var(--border)' }}>
-                    <strong style={{ fontSize: '0.9rem' }}>{exName}</strong>
-                    <div className="grid-2" style={{ marginTop: '0.35rem' }}>
-                      <select
-                        aria-label={`${exName} sensation`}
-                        value={item.painQuality}
-                        onChange={(e) =>
-                          setPerExReview((prev) => ({
-                            ...prev,
-                            [item.exerciseId]: {
-                              ...item,
-                              painQuality: e.target.value as PainQuality,
-                              painScore: e.target.value === 'SHARP_JOINT_PAIN' ? Math.max(4, item.painScore) : 0,
-                            },
-                          }))
-                        }
-                      >
-                        <option value="NONE">Felt Great (No Pain)</option>
-                        <option value="MUSCLE_BURN_DOMS">Normal Muscle Burn / DOMS</option>
-                        <option value="SHARP_JOINT_PAIN">Sharp Joint Pain / Pinching</option>
-                      </select>
-                      {item.painQuality === 'SHARP_JOINT_PAIN' && (
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          aria-label={`${exName} pain score 1 to 10`}
-                          value={item.painScore}
-                          onChange={(e) =>
-                            setPerExReview((prev) => ({
-                              ...prev,
-                              [item.exerciseId]: { ...item, painScore: Number(e.target.value) },
-                            }))
-                          }
-                        />
-                      )}
-                    </div>
+                  <div key={item.exerciseId} className="row-between" style={{ gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.86rem', fontWeight: 600 }}>{exName}</span>
+                    <select
+                      aria-label={`${exName} comfort`}
+                      value={item.painQuality}
+                      style={{ width: 'auto', minHeight: 38, fontSize: '0.82rem' }}
+                      onChange={(e) =>
+                        setPerExReview((prev) => ({
+                          ...prev,
+                          [item.exerciseId]: {
+                            ...item,
+                            painQuality: e.target.value as PainQuality,
+                            painScore: e.target.value === 'SHARP_JOINT_PAIN' ? 6 : 0,
+                          },
+                        }))
+                      }
+                    >
+                      <option value="NONE">Felt Great</option>
+                      <option value="MUSCLE_BURN_DOMS">Muscle Burn / Pump</option>
+                      <option value="SHARP_JOINT_PAIN">Sharp Joint Pain</option>
+                    </select>
                   </div>
                 );
               })}
@@ -705,134 +959,14 @@ export const TrainingView: React.FC = () => {
 
           <label className="checkbox-row">
             <input type="checkbox" checked={swellingOrNumbness} onChange={(e) => setSwellingOrNumbness(e.target.checked)} />
-            <span>Any acute swelling, numbness, tingling, or rest pain? (Triggers medical red-flag pause)</span>
+            <span>Any swelling, numbness, or acute red-flag pain?</span>
           </label>
 
           <button type="submit" className="btn btn-primary">
-            Submit Review &amp; Save Workout
+            Save Workout
           </button>
         </form>
       </ModalDialog>
     </div>
-  );
-};
-
-interface ExerciseLoggerCardProps {
-  exerciseName: string;
-  tier?: string;
-  muscles: string[];
-  prescription: {
-    sets: number;
-    repRange: [number, number];
-    rirTarget: [number, number];
-    lastSetToFailure: boolean;
-    restSeconds: [number, number];
-    eccentricSeconds: [number, number];
-  };
-  supersetGroup?: string;
-  notes?: string;
-  loggedSets: LoggedSet[];
-  onLogSet: (setType: 'WARMUP' | 'WORKING', weightKg: number, reps: number, rir: number) => void;
-  onOpenSwap: () => void;
-}
-
-const ExerciseLoggerCard: React.FC<ExerciseLoggerCardProps> = ({
-  exerciseName,
-  tier,
-  muscles,
-  prescription,
-  supersetGroup,
-  notes,
-  loggedSets,
-  onLogSet,
-  onOpenSwap,
-}) => {
-  const [weight, setWeight] = useState(50);
-  const [reps, setReps] = useState(prescription.repRange[0]);
-  const [rir, setRir] = useState(prescription.rirTarget[0]);
-
-  return (
-    <article className="card">
-      <div className="row-between" style={{ flexWrap: 'wrap', marginBottom: '0.45rem' }}>
-        <div>
-          <div className="row-wrap">
-            <strong>{exerciseName}</strong>
-            {tier && <span className="badge badge-brand">{tier}-Tier</span>}
-            {supersetGroup && <span className="badge badge-accent">{supersetGroup}</span>}
-          </div>
-          <div className="card-subtitle">
-            {prescription.sets} sets &times; {prescription.repRange[0]}-{prescription.repRange[1]} reps ·{' '}
-            {prescription.rirTarget[0]}-{prescription.rirTarget[1]} RIR ·{' '}
-            {prescription.eccentricSeconds[0]}-{prescription.eccentricSeconds[1]}s eccentric
-            {prescription.lastSetToFailure ? ' · Last set to failure safe (JT-7)' : ''}
-          </div>
-          <div className="card-subtitle">
-            Muscles: {muscles.map((m) => m.replace(/_/g, ' ')).join(', ')}
-          </div>
-        </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenSwap}>
-          <ArrowLeftRight size={14} aria-hidden="true" /> Instant Swap
-        </button>
-      </div>
-
-      {notes && <p className="card-subtitle" style={{ marginBottom: '0.5rem' }}>{notes}</p>}
-
-      {loggedSets.length > 0 && (
-        <div className="row-wrap" style={{ marginBottom: '0.6rem' }}>
-          {loggedSets.map((s) => (
-            <span key={s.timestamp} className={`badge ${s.setType === 'WORKING' ? 'badge-success' : ''}`}>
-              {s.setType === 'WARMUP' ? 'WU' : `S${s.setIndex}`}: {s.weightKg}kg &times; {s.reps} ({s.rir} RIR)
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className="row-wrap">
-        <input
-          type="number"
-          aria-label={`${exerciseName} weight kg`}
-          value={weight}
-          step="2.5"
-          min={0}
-          style={{ width: 92, minHeight: 42 }}
-          onChange={(e) => setWeight(Number(e.target.value))}
-        />
-        <span className="card-subtitle">kg</span>
-        <input
-          type="number"
-          aria-label={`${exerciseName} reps`}
-          value={reps}
-          min={1}
-          style={{ width: 76, minHeight: 42 }}
-          onChange={(e) => setReps(Number(e.target.value))}
-        />
-        <span className="card-subtitle">reps</span>
-        <input
-          type="number"
-          aria-label={`${exerciseName} RIR`}
-          value={rir}
-          min={0}
-          max={5}
-          style={{ width: 68, minHeight: 42 }}
-          onChange={(e) => setRir(Number(e.target.value))}
-        />
-        <span className="card-subtitle">RIR</span>
-
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => onLogSet('WARMUP', Math.round(weight * 0.6), reps, 4)}
-        >
-          + Warm-Up
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={() => onLogSet('WORKING', weight, reps, rir)}
-        >
-          <Play size={13} aria-hidden="true" /> Log Working Set
-        </button>
-      </div>
-    </article>
   );
 };

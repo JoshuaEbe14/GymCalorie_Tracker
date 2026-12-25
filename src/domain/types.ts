@@ -396,6 +396,9 @@ export interface SetPrescription {
   lastSetToFailure: boolean;
   restSeconds: [number, number];
   eccentricSeconds: [number, number];
+  targetWeightKg?: number;
+  pct1RM?: number;
+  oneRepMaxKg?: number;
 }
 
 export interface PlannedExercise {

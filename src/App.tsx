@@ -30,10 +30,10 @@ interface BeforeInstallPromptEvent extends Event {
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ size?: number }> }> = [
   { key: 'dashboard', label: 'Today', icon: LayoutDashboard },
-  { key: 'nutrition', label: 'Nutrition', icon: Utensils },
-  { key: 'training', label: 'Train', icon: Dumbbell },
+  { key: 'nutrition', label: 'Diary', icon: Utensils },
+  { key: 'training', label: 'Workout', icon: Dumbbell },
   { key: 'progress', label: 'Progress', icon: Activity },
-  { key: 'coach', label: 'AI Coach', icon: Sparkles },
+  { key: 'coach', label: 'Coach', icon: Sparkles },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
 

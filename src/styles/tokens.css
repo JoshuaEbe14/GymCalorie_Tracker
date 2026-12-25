@@ -1,39 +1,48 @@
-/* EvidFit Design Tokens — Modern color-scheme & light-dark() with fallbacks */
+/* EvidFit Design Tokens — Clean Hevy + Cronometer inspired aesthetic */
 
 :root {
   color-scheme: light dark;
 
-  --bg-light: #f4f7f9;
-  --bg-dark: #09101d;
+  /* Crisp neutral canvas & elevated cards */
+  --bg-light: #f6f8fb;
+  --bg-dark: #0a0e17;
   --surface-light: #ffffff;
-  --surface-dark: #111b2e;
-  --surface-subtle-light: #eef3f7;
-  --surface-subtle-dark: #18253d;
-  --border-light: #d7e1ea;
-  --border-dark: #253552;
+  --surface-dark: #131926;
+  --surface-subtle-light: #f1f5f9;
+  --surface-subtle-dark: #1b2335;
+  --border-light: #e4eaf2;
+  --border-dark: #232d42;
 
   --text-light: #0f172a;
-  --text-dark: #f1f5f9;
-  --text-muted-light: #475569;
+  --text-dark: #f8fafc;
+  --text-muted-light: #64748b;
   --text-muted-dark: #94a3b8;
 
-  /* Adherence-neutral brand palette (no harsh red food-shaming) */
-  --brand-light: #0d9488;
-  --brand-dark: #2dd4bf;
+  /* Primary Hevy-inspired electric blue + Cronometer macro spectrum */
+  --brand-light: #2563eb;
+  --brand-dark: #3b82f6;
   --brand-text-light: #ffffff;
-  --brand-text-dark: #042f2e;
-  --accent-light: #0284c7;
+  --brand-text-dark: #ffffff;
+
+  --accent-light: #0ea5e9;
   --accent-dark: #38bdf8;
-  --protein-light: #0f766e;
-  --protein-dark: #5eead4;
-  --warm-light: #d97706;
+  --protein-light: #10b981;
+  --protein-dark: #34d399;
+  --carbs-light: #0ea5e9;
+  --carbs-dark: #38bdf8;
+  --fat-light: #f59e0b;
+  --fat-dark: #fbbf24;
+  --fiber-light: #6366f1;
+  --fiber-dark: #818cf8;
+
+  --warm-light: #f59e0b;
   --warm-dark: #fbbf24;
   --caution-light: #b45309;
   --caution-dark: #fcd34d;
-  --success-light: #059669;
+  --success-light: #10b981;
   --success-dark: #34d399;
 
-  /* Default (Light) fallback */
+  /* Light defaults */
   --bg: var(--bg-light);
   --surface: var(--surface-light);
   --surface-subtle: var(--surface-subtle-light);
@@ -44,15 +53,18 @@
   --brand-text: var(--brand-text-light);
   --accent: var(--accent-light);
   --protein: var(--protein-light);
+  --carbs: var(--carbs-light);
+  --fat: var(--fat-light);
+  --fiber: var(--fiber-light);
   --warm: var(--warm-light);
   --caution: var(--caution-light);
   --success: var(--success-light);
 
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.14);
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -60,7 +72,7 @@
   --safe-right: env(safe-area-inset-right, 0px);
 
   --nav-bottom-height: 70px;
-  --sidebar-width: 248px;
+  --sidebar-width: 240px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -75,9 +87,13 @@
     --brand-text: var(--brand-text-dark);
     --accent: var(--accent-dark);
     --protein: var(--protein-dark);
+    --carbs: var(--carbs-dark);
+    --fat: var(--fat-dark);
+    --fiber: var(--fiber-dark);
     --warm: var(--warm-dark);
     --caution: var(--caution-dark);
     --success: var(--success-dark);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 18px rgba(0, 0, 0, 0.18);
   }
 }
 
@@ -93,9 +109,13 @@
   --brand-text: var(--brand-text-dark);
   --accent: var(--accent-dark);
   --protein: var(--protein-dark);
+  --carbs: var(--carbs-dark);
+  --fat: var(--fat-dark);
+  --fiber: var(--fiber-dark);
   --warm: var(--warm-dark);
   --caution: var(--caution-dark);
   --success: var(--success-dark);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 18px rgba(0, 0, 0, 0.18);
 }
 
 :root[data-theme='light'] {
@@ -114,6 +134,9 @@
     --brand-text: light-dark(var(--brand-text-light), var(--brand-text-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --protein: light-dark(var(--protein-light), var(--protein-dark));
+    --carbs: light-dark(var(--carbs-light), var(--carbs-dark));
+    --fat: light-dark(var(--fat-light), var(--fat-dark));
+    --fiber: light-dark(var(--fiber-light), var(--fiber-dark));
     --warm: light-dark(var(--warm-light), var(--warm-dark));
     --caution: light-dark(var(--caution-light), var(--caution-dark));
     --success: light-dark(var(--success-light), var(--success-dark));

@@ -4,6 +4,7 @@ import {
   Check,
   ChefHat,
   Copy,
+  Info,
   Plus,
   QrCode,
   Search,
@@ -16,30 +17,48 @@ import { NativeBridge } from '../adapters/nativeBridge';
 import { NutritionPlanner } from '../domain/nutrition';
 import type { FoodItem, MealSlot, PhotoEstimate, Portion, PortionKind } from '../domain/types';
 import { useApp } from '../services/appStore';
+import { CircularRing, MacroTargetsCard, SmartwatchAutoStrip } from './EnergyRings';
+import { ModalDialog } from './ModalDialog';
 
-const MEAL_SLOTS: MealSlot[] = ['BREAKFAST', 'LUNCH', 'DINNER', 'SNACK'];
+const MEAL_GROUPS: Array<{ slot: MealSlot; title: string }> = [
+  { slot: 'BREAKFAST', title: 'Breakfast' },
+  { slot: 'LUNCH', title: 'Lunch' },
+  { slot: 'DINNER', title: 'Dinner' },
+  { slot: 'SNACK', title: 'Snacks' },
+];
 
 export const NutritionView: React.FC = () => {
   const {
     state,
+    todayIso,
     todayLogs,
     todayTotals,
+    dedupedWearables,
     allFoods,
     logFood,
     quickAddFood,
     deleteFoodLog,
     copyYesterdayLogs,
     addCustomFood,
-    startDietBreak,
-    endDietToMaintenance,
     notify,
   } = useApp();
 
   const safer = state.profile.saferModeEnabled;
+  const targets = state.targets;
+  const remKcal = Math.max(0, targets.kcal - todayTotals.kcal);
+  const remProtein = Math.max(0, targets.proteinG - todayTotals.proteinG);
+
+  const todayWatch = dedupedWearables.filter((s) => s.date === todayIso);
+  const activeKcal = todayWatch.find((s) => s.type === 'ACTIVE_KCAL')?.value ?? 0;
+  const bmrApprox = Math.round(targets.estimatedMaintenanceKcal * 0.72);
+  const totalBurned = bmrApprox + activeKcal + Math.round(todayTotals.kcal * 0.1);
+
+  // Clean Add Food Modal (Cronometer style — keeps the main Diary uncluttered!)
+  const [addOpen, setAddOpen] = useState(false);
   const [mode, setMode] = useState<'SEARCH' | 'BARCODE' | 'PHOTO' | 'BATCH' | 'QUICK'>('SEARCH');
   const [mealSlot, setMealSlot] = useState<MealSlot>('DINNER');
 
-  // Search & Portion state
+  // Search & Portion
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<FoodItem[]>(allFoods);
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(allFoods[0] ?? null);
@@ -47,54 +66,49 @@ export const NutritionView: React.FC = () => {
   const [portionValue, setPortionValue] = useState<number>(150);
   const [servingLabel, setServingLabel] = useState<string>('');
 
-  // Barcode state
+  // Barcode
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeResult, setBarcodeResult] = useState<FoodItem | null>(null);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
 
-  // Photo estimator state (MH-2)
+  // Photo estimator
   const [photoNote, setPhotoNote] = useState('');
   const [photoEstimate, setPhotoEstimate] = useState<PhotoEstimate | null>(null);
 
-  // Batch recipe state
+  // Batch recipe
   const [recipeName, setRecipeName] = useState('High-Protein Turkey Chili');
   const [cookedWeightG, setCookedWeightG] = useState(1200);
   const [batchItems, setBatchItems] = useState<Array<{ foodId: string; grams: number }>>([
     { foodId: 'fdc-lean-beef', grams: 500 },
     { foodId: 'fdc-lentils-cooked', grams: 400 },
-    { foodId: 'fdc-broccoli', grams: 250 },
   ]);
 
-  // Quick Add state
-  const [quickLabel, setQuickLabel] = useState('Post-workout shake');
-  const [quickKcal, setQuickKcal] = useState(260);
-  const [quickProtein, setQuickProtein] = useState(32);
+  // Quick Add
+  const [quickLabel, setQuickLabel] = useState('Protein Shake');
+  const [quickKcal, setQuickKcal] = useState(240);
+  const [quickProtein, setQuickProtein] = useState(30);
 
   useEffect(() => {
     VerifiedFoodAdapter.searchFood(query, state.customFoods).then(setResults);
   }, [query, state.customFoods]);
 
-  const handleSelectFood = (item: FoodItem) => {
-    setSelectedFood(item);
-    setServingLabel(item.servingSizes[0]?.label ?? '');
-    if (portionKind === 'GRAMS') {
-      setPortionValue(item.servingSizes[0]?.grams ?? 100);
-    }
+  const openAddForMeal = (slot: MealSlot, initialMode: typeof mode = 'SEARCH') => {
+    setMealSlot(slot);
+    setMode(initialMode);
+    setAddOpen(true);
   };
 
-  const buildPortion = (food: FoodItem): Portion => {
-    const pkgGrams = food.servingSizes[food.servingSizes.length - 1]?.grams ?? 100;
-    return {
-      kind: portionKind,
-      value: portionValue,
-      servingLabel: servingLabel || food.servingSizes[0]?.label,
-      packageGrams: pkgGrams,
-    };
-  };
+  const buildPortion = (food: FoodItem): Portion => ({
+    kind: portionKind,
+    value: portionValue,
+    servingLabel: servingLabel || food.servingSizes[0]?.label,
+    packageGrams: food.servingSizes[food.servingSizes.length - 1]?.grams ?? 100,
+  });
 
-  const handleLogSelected = async (food: FoodItem, method: 'SEARCH' | 'BARCODE') => {
+  const handleLogFood = async (food: FoodItem, method: 'SEARCH' | 'BARCODE') => {
     await NativeBridge.hapticTap('LIGHT');
     logFood(food, buildPortion(food), mealSlot, method);
+    setAddOpen(false);
   };
 
   const handleBarcodeLookup = async (code: string) => {
@@ -102,9 +116,7 @@ export const NutritionView: React.FC = () => {
     const hit = await VerifiedFoodAdapter.lookupBarcode(code, state.customFoods);
     setBarcodeBusy(false);
     setBarcodeResult(hit);
-    if (!hit) {
-      notify('Barcode not found in local DB or Open Food Facts — try Search or Quick Add.');
-    }
+    if (!hit) notify('Barcode not found — try Search or Quick Add.');
   };
 
   const handlePhotoAnalyze = async (fileName: string) => {
@@ -118,7 +130,7 @@ export const NutritionView: React.FC = () => {
     for (const ing of photoEstimate.ingredients.filter((i) => i.included)) {
       const synthetic: FoodItem = {
         id: `photo-item-${ing.id}`,
-        name: `${ing.name} (Photo)`,
+        name: ing.name,
         per100g: {
           kcal: ing.kcalPer100g,
           proteinG: ing.proteinPer100g,
@@ -133,188 +145,299 @@ export const NutritionView: React.FC = () => {
       logFood(synthetic, { kind: 'GRAMS', value: ing.estimatedGrams }, mealSlot, 'PHOTO');
     }
     if (photoEstimate.oilSauceAdded && photoEstimate.oilTablespoons > 0) {
-      const oilFood = allFoods.find((f) => f.id === 'fdc-olive-oil');
-      if (oilFood) {
-        logFood(
-          oilFood,
-          { kind: 'GRAMS', value: Math.round(photoEstimate.oilTablespoons * 14) },
-          mealSlot,
-          'PHOTO'
-        );
+      const oil = allFoods.find((f) => f.id === 'fdc-olive-oil');
+      if (oil) {
+        logFood(oil, { kind: 'GRAMS', value: Math.round(photoEstimate.oilTablespoons * 14) }, mealSlot, 'PHOTO');
       }
     }
     setPhotoEstimate(null);
     setPhotoNote('');
+    setAddOpen(false);
   };
 
-  const handleCreateBatchRecipe = (e: React.FormEvent) => {
-    e.preventDefault();
-    const resolved = batchItems
-      .map((b) => {
-        const food = allFoods.find((f) => f.id === b.foodId);
-        return food ? { food, grams: b.grams } : null;
-      })
-      .filter((x): x is { food: FoodItem; grams: number } => Boolean(x));
-    if (resolved.length === 0) return;
-    const batchFood = NutritionPlanner.createBatchRecipe(recipeName.trim() || 'Homemade Batch', resolved, cookedWeightG);
-    addCustomFood(batchFood);
-    setSelectedFood(batchFood);
-    setMode('SEARCH');
-  };
-
-  const remKcal = Math.max(0, state.targets.kcal - todayTotals.kcal);
-  const remProtein = Math.max(0, state.targets.proteinG - todayTotals.proteinG);
   const mealIdeas = NutritionPlanner.suggestMeals(remKcal, remProtein, state.dietaryProfile, safer);
 
   return (
-    <div className="stack" style={{ gap: '1rem' }}>
-      {/* Top Nutrition Summary & Phase Actions */}
-      <section className="card">
-        <div className="row-between" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h1 className="card-title" style={{ fontSize: '1.25rem' }}>
-              Adaptive Nutrition &amp; Food Log
-            </h1>
-            <p className="card-subtitle">
-              Free barcode scanning forever · Verified-first badges · Flexible 80/20 tracking (JD-11)
-            </p>
-          </div>
-          <div className="row-wrap">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={copyYesterdayLogs}>
-              <Copy size={14} aria-hidden="true" /> Copy Prev Meals
-            </button>
-            {state.dietPhase.type === 'CUT' && (
-              <>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={startDietBreak}>
-                  2w Diet Break (JD-9)
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={endDietToMaintenance}>
-                  End Diet (JD-10)
-                </button>
-              </>
-            )}
-          </div>
+    <div className="stack" style={{ gap: '1.1rem' }}>
+      {/* Clean Header */}
+      <div className="row-between" style={{ flexWrap: 'wrap' }}>
+        <div>
+          <h1 className="page-title">Food Diary</h1>
+          <p className="card-subtitle">
+            Verified nutrition &amp; automatic smartwatch energy balance
+          </p>
         </div>
+        <div className="row-wrap">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={copyYesterdayLogs}>
+            <Copy size={14} aria-hidden="true" /> Copy Prev
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => openAddForMeal('DINNER', 'BARCODE')}
+          >
+            <QrCode size={14} aria-hidden="true" /> Scan
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => openAddForMeal('DINNER', 'SEARCH')}
+          >
+            <Plus size={15} aria-hidden="true" /> Add Food
+          </button>
+        </div>
+      </div>
 
-        <div className="row-wrap" style={{ marginTop: '0.85rem' }}>
-          <span className="badge badge-brand">
-            Protein: {todayTotals.proteinG} / {state.targets.proteinG} g
-          </span>
-          {!safer && (
-            <span className="badge badge-accent">
-              Calories: {todayTotals.kcal} / {state.targets.kcal} kcal
-            </span>
+      {/* Automatic Smartwatch Energy Integration */}
+      <SmartwatchAutoStrip />
+
+      {/* Cronometer-Style Top Summary: Rings + Macro Bars */}
+      <div className="grid-2">
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Calories Summary</h2>
+              <p className="card-subtitle">
+                {safer ? 'SaferMode hides calorie totals' : 'Consumed vs. Watch Burned & Remaining'}
+              </p>
+            </div>
+          </div>
+
+          {!safer ? (
+            <>
+              <div className="energy-rings-grid">
+                <CircularRing
+                  value={todayTotals.kcal}
+                  max={targets.kcal}
+                  label="Consumed"
+                  sublabel={`Target ${targets.kcal}`}
+                  color="var(--brand)"
+                />
+                <CircularRing
+                  value={totalBurned}
+                  max={targets.estimatedMaintenanceKcal + 400}
+                  label="Burned"
+                  sublabel={`Watch +${activeKcal}`}
+                  color="var(--success)"
+                />
+                <CircularRing
+                  value={remKcal}
+                  max={targets.kcal}
+                  label="Remaining"
+                  sublabel="Adaptive"
+                  color="var(--carbs)"
+                />
+              </div>
+              <div
+                className="row-wrap tabular"
+                style={{
+                  marginTop: '0.85rem',
+                  paddingTop: '0.7rem',
+                  borderTop: '1px solid var(--border)',
+                  justifyContent: 'center',
+                  fontSize: '0.78rem',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>BMR ~{bmrApprox} kcal</span>
+                <span>·</span>
+                <span>Watch Active ~{activeKcal} kcal</span>
+                <span>·</span>
+                <span title="Wearable calorie estimates are shown for activity tracking without auto-inflating your adaptive target.">
+                  <Info size={12} style={{ verticalAlign: '-2px' }} aria-hidden="true" /> Adaptive budget protected
+                </span>
+              </div>
+            </>
+          ) : (
+            <p className="card-subtitle">
+              Calorie totals are hidden while SaferMode is enabled. Focus on balanced protein,
+              fiber, and enjoyable meals.
+            </p>
           )}
-          <span className="badge">Fiber: {todayTotals.fiberG} / {state.targets.fiberG} g</span>
-          <span className="badge">
-            Fat: {todayTotals.fatG} / {state.targets.fatG} g · Carbs: {todayTotals.carbG} / {state.targets.carbG} g
-          </span>
+        </section>
+
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Macronutrient Targets</h2>
+              <p className="card-subtitle">
+                {Math.round(remProtein)}g protein remaining today
+              </p>
+            </div>
+          </div>
+          <MacroTargetsCard
+            protein={todayTotals.proteinG}
+            proteinTarget={targets.proteinG}
+            carbs={todayTotals.carbG}
+            carbsTarget={targets.carbG}
+            fat={todayTotals.fatG}
+            fatTarget={targets.fatG}
+            fiber={todayTotals.fiberG}
+            fiberTarget={targets.fiberG}
+            saferMode={safer}
+          />
+        </section>
+      </div>
+
+      {/* Cronometer-Style Grouped Meal Diary */}
+      <div className="stack" style={{ gap: '0.85rem' }}>
+        {MEAL_GROUPS.map(({ slot, title }) => {
+          const items = todayLogs.filter((l) => l.meal === slot);
+          const groupKcal = items.reduce((a, b) => a + b.kcal, 0);
+          const groupProtein = Number(items.reduce((a, b) => a + b.proteinG, 0).toFixed(1));
+          return (
+            <section key={slot} className="meal-group">
+              <div className="meal-group-header">
+                <div>
+                  <strong style={{ fontSize: '0.95rem' }}>{title}</strong>
+                  <span className="card-subtitle tabular" style={{ marginLeft: '0.6rem' }}>
+                    {items.length > 0
+                      ? `${!safer ? `${groupKcal} kcal · ` : ''}${groupProtein}g protein`
+                      : 'Nothing logged'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => openAddForMeal(slot, 'SEARCH')}
+                >
+                  <Plus size={14} aria-hidden="true" /> Add
+                </button>
+              </div>
+
+              {items.map((entry) => (
+                <div key={entry.id} className="diary-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>{entry.foodName}</div>
+                    <div className="card-subtitle tabular">
+                      {entry.resolvedGrams}g · P {entry.proteinG}g · C {entry.carbG}g · F {entry.fatG}g
+                    </div>
+                  </div>
+                  <div className="row" style={{ flexShrink: 0 }}>
+                    {!safer && (
+                      <strong className="tabular" style={{ fontSize: '0.92rem' }}>
+                        {entry.kcal} kcal
+                      </strong>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`Delete ${entry.foodName}`}
+                      onClick={() => deleteFoodLog(entry.id)}
+                      style={{ minHeight: 34, padding: '0.25rem 0.45rem' }}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          );
+        })}
+      </div>
+
+      {/* Quick Smart Ideas for Remaining Protein */}
+      <section className="card">
+        <h2 className="card-title" style={{ marginBottom: '0.65rem' }}>
+          Quick Ideas for Remaining Macros
+        </h2>
+        <div className="grid-2">
+          {mealIdeas.slice(0, 2).map((idea) => (
+            <div
+              key={idea.id}
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 12,
+                background: 'var(--surface-subtle)',
+              }}
+            >
+              <div className="row-between">
+                <strong style={{ fontSize: '0.88rem' }}>{idea.title}</strong>
+                <span className="badge">{idea.prepMinutes}m</span>
+              </div>
+              <div className="card-subtitle tabular" style={{ marginTop: '0.2rem' }}>
+                {!safer && `${idea.kcal} kcal · `}
+                <strong>{idea.proteinG}g protein</strong> · {idea.fiberG}g fiber
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
-      {/* Logging Method Switcher */}
-      <section className="card">
-        <div className="row-between" style={{ flexWrap: 'wrap', marginBottom: '0.85rem' }}>
-          <div className="segmented" role="group" aria-label="Logging method">
-            <button type="button" aria-pressed={mode === 'SEARCH'} onClick={() => setMode('SEARCH')}>
-              <Search size={14} aria-hidden="true" /> Search
-            </button>
-            <button type="button" aria-pressed={mode === 'BARCODE'} onClick={() => setMode('BARCODE')}>
-              <QrCode size={14} aria-hidden="true" /> Free Barcode
-            </button>
-            <button type="button" aria-pressed={mode === 'PHOTO'} onClick={() => setMode('PHOTO')}>
-              <Camera size={14} aria-hidden="true" /> AI Photo
-            </button>
-            <button type="button" aria-pressed={mode === 'BATCH'} onClick={() => setMode('BATCH')}>
-              <ChefHat size={14} aria-hidden="true" /> Batch Recipe
-            </button>
-            <button type="button" aria-pressed={mode === 'QUICK'} onClick={() => setMode('QUICK')}>
-              <Zap size={14} aria-hidden="true" /> Quick Add
-            </button>
-          </div>
-
-          <div className="row">
-            <label htmlFor="meal-slot-select" className="metric-label">
-              Meal:
-            </label>
-            <select
-              id="meal-slot-select"
-              value={mealSlot}
-              onChange={(e) => setMealSlot(e.target.value as MealSlot)}
-              style={{ width: 'auto', minHeight: 40, padding: '0.3rem 0.65rem' }}
-            >
-              {MEAL_SLOTS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* Sleek Tabbed Add Food Modal */}
+      <ModalDialog
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        title={`Add to ${mealSlot.charAt(0) + mealSlot.slice(1).toLowerCase()}`}
+      >
+        <div className="segmented" role="group" aria-label="Logging method">
+          <button type="button" aria-pressed={mode === 'SEARCH'} onClick={() => setMode('SEARCH')}>
+            <Search size={13} aria-hidden="true" /> Search
+          </button>
+          <button type="button" aria-pressed={mode === 'BARCODE'} onClick={() => setMode('BARCODE')}>
+            <QrCode size={13} aria-hidden="true" /> Barcode
+          </button>
+          <button type="button" aria-pressed={mode === 'PHOTO'} onClick={() => setMode('PHOTO')}>
+            <Camera size={13} aria-hidden="true" /> Photo
+          </button>
+          <button type="button" aria-pressed={mode === 'QUICK'} onClick={() => setMode('QUICK')}>
+            <Zap size={13} aria-hidden="true" /> Quick
+          </button>
+          <button type="button" aria-pressed={mode === 'BATCH'} onClick={() => setMode('BATCH')}>
+            <ChefHat size={13} aria-hidden="true" /> Recipe
+          </button>
         </div>
 
-        {/* 1. VERIFIED-FIRST SEARCH + FRACTION/PERCENT/GRAMS PORTION PICKER */}
         {mode === 'SEARCH' && (
-          <div className="grid-2">
-            <div>
-              <search>
-                <div className="field">
-                  <label htmlFor="food-search-input">Search Verified Foods</label>
-                  <input
-                    id="food-search-input"
-                    type="search"
-                    placeholder="Chicken, Greek yogurt, oats, tofu..."
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                  />
-                </div>
-              </search>
-              <div className="stack" style={{ maxHeight: 310, overflowY: 'auto' }}>
-                {results.slice(0, 12).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="card"
-                    style={{
-                      textAlign: 'start',
-                      padding: '0.65rem 0.85rem',
-                      cursor: 'pointer',
-                      borderColor: selectedFood?.id === item.id ? 'var(--brand)' : 'var(--border)',
-                    }}
-                    onClick={() => handleSelectFood(item)}
-                  >
-                    <div className="row-between">
-                      <strong>{item.name}</strong>
-                      <span
-                        className={`badge ${
-                          item.verificationBadge === 'LAB_VERIFIED'
-                            ? 'badge-success'
-                            : item.verificationBadge === 'LABEL_SCANNED'
-                              ? 'badge-brand'
-                              : ''
-                        }`}
-                      >
-                        {item.verificationBadge.replace(/_/g, ' ')}
-                      </span>
-                    </div>
-                    <div className="card-subtitle">
-                      Per 100g: {safer ? '' : `${item.per100g.kcal} kcal · `}
-                      {item.per100g.proteinG}g P · {item.per100g.carbG}g C · {item.per100g.fatG}g F
-                    </div>
-                  </button>
-                ))}
-              </div>
+          <div className="stack">
+            <search>
+              <input
+                type="search"
+                aria-label="Search foods"
+                placeholder="Search verified foods (chicken, yogurt, oats...)"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </search>
+            <div className="stack" style={{ maxHeight: 200, overflowY: 'auto', gap: '0.4rem' }}>
+              {results.slice(0, 10).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedFood(item);
+                    setServingLabel(item.servingSizes[0]?.label ?? '');
+                    if (portionKind === 'GRAMS') setPortionValue(item.servingSizes[0]?.grams ?? 100);
+                  }}
+                  style={{
+                    textAlign: 'start',
+                    padding: '0.6rem 0.8rem',
+                    borderRadius: 10,
+                    border: `1px solid ${selectedFood?.id === item.id ? 'var(--brand)' : 'var(--border)'}`,
+                    background:
+                      selectedFood?.id === item.id
+                        ? 'color-mix(in srgb, var(--brand) 8%, var(--surface))'
+                        : 'var(--surface)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div className="row-between">
+                    <strong style={{ fontSize: '0.88rem' }}>{item.name}</strong>
+                    <span className="badge badge-success">
+                      {item.verificationBadge === 'LAB_VERIFIED' ? 'Verified' : 'Label'}
+                    </span>
+                  </div>
+                  <div className="card-subtitle tabular">
+                    Per 100g: {!safer && `${item.per100g.kcal} kcal · `}
+                    {item.per100g.proteinG}g P · {item.per100g.carbG}g C · {item.per100g.fatG}g F
+                  </div>
+                </button>
+              ))}
             </div>
 
             {selectedFood && (
-              <div className="card" style={{ background: 'var(--surface-subtle)' }}>
-                <h3 className="card-title">{selectedFood.name}</h3>
-                <p className="card-subtitle" style={{ marginBottom: '0.75rem' }}>
-                  Flexible portion selector: Grams, Servings, Fractions (1/3 pack), or Percentage (40% tub)
-                </p>
-
-                <div className="segmented" style={{ marginBottom: '0.75rem' }}>
+              <div className="card card-compact" style={{ background: 'var(--surface-subtle)' }}>
+                <div className="segmented" style={{ marginBottom: '0.65rem' }}>
                   {(['GRAMS', 'SERVINGS', 'FRACTION', 'PERCENT'] as PortionKind[]).map((k) => (
                     <button
                       key={k}
@@ -328,36 +451,18 @@ export const NutritionView: React.FC = () => {
                         if (k === 'PERCENT') setPortionValue(40);
                       }}
                     >
-                      {k}
+                      {k.charAt(0) + k.slice(1).toLowerCase()}
                     </button>
                   ))}
                 </div>
 
-                {portionKind === 'SERVINGS' && (
-                  <div className="field">
-                    <label htmlFor="serving-size-sel">Serving Size</label>
-                    <select
-                      id="serving-size-sel"
-                      value={servingLabel}
-                      onChange={(e) => setServingLabel(e.target.value)}
-                    >
-                      {selectedFood.servingSizes.map((s) => (
-                        <option key={s.label} value={s.label}>
-                          {s.label} ({s.grams}g)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
                 {portionKind === 'FRACTION' ? (
-                  <div className="row-wrap" style={{ marginBottom: '0.75rem' }}>
+                  <div className="row-wrap" style={{ marginBottom: '0.65rem' }}>
                     {[
                       { label: '1/4', val: 0.25 },
                       { label: '1/3', val: 1 / 3 },
                       { label: '1/2', val: 0.5 },
                       { label: '2/3', val: 2 / 3 },
-                      { label: '3/4', val: 0.75 },
                     ].map((f) => (
                       <button
                         key={f.label}
@@ -365,224 +470,189 @@ export const NutritionView: React.FC = () => {
                         className={`btn btn-sm ${Math.abs(portionValue - f.val) < 0.02 ? 'btn-primary' : 'btn-ghost'}`}
                         onClick={() => setPortionValue(f.val)}
                       >
-                        {f.label} of pack
+                        {f.label}
                       </button>
                     ))}
                   </div>
                 ) : (
-                  <div className="field">
-                    <label htmlFor="portion-val-input">
-                      {portionKind === 'GRAMS'
-                        ? 'Weight (grams)'
-                        : portionKind === 'SERVINGS'
-                          ? 'Number of servings'
-                          : 'Percentage of pack (%)'}
-                    </label>
+                  <div className="row" style={{ marginBottom: '0.65rem' }}>
+                    {portionKind === 'SERVINGS' && (
+                      <select
+                        aria-label="Serving size"
+                        value={servingLabel}
+                        onChange={(e) => setServingLabel(e.target.value)}
+                      >
+                        {selectedFood.servingSizes.map((s) => (
+                          <option key={s.label} value={s.label}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <input
-                      id="portion-val-input"
                       type="number"
                       inputMode="decimal"
-                      step={portionKind === 'SERVINGS' ? '0.25' : '5'}
-                      min={1}
+                      aria-label="Portion amount"
                       value={portionValue}
+                      step={portionKind === 'SERVINGS' ? '0.25' : '5'}
                       onChange={(e) => setPortionValue(Number(e.target.value))}
+                      style={{ maxWidth: 115 }}
                     />
+                    <span className="card-subtitle">
+                      {portionKind === 'GRAMS' ? 'g' : portionKind === 'PERCENT' ? '%' : 'serv'}
+                    </span>
                   </div>
                 )}
 
                 {(() => {
                   const grams = NutritionPlanner.resolvePortion(selectedFood, buildPortion(selectedFood));
-                  const macros = NutritionPlanner.computeEntryMacros(selectedFood, grams);
+                  const m = NutritionPlanner.computeEntryMacros(selectedFood, grams);
                   return (
-                    <div className="notice-box" style={{ marginBottom: '0.85rem' }}>
-                      Resolved: <strong>{grams} g</strong> &rarr;{' '}
-                      {!safer && <strong>{macros.kcal} kcal · </strong>}
-                      <strong>{macros.proteinG} g protein</strong> · {macros.carbG}g C · {macros.fatG}g F · {macros.fiberG}g fiber
+                    <div className="row-between">
+                      <span className="tabular" style={{ fontSize: '0.86rem', fontWeight: 600 }}>
+                        {grams}g · {!safer && `${m.kcal} kcal · `}
+                        {m.proteinG}g P
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleLogFood(selectedFood, 'SEARCH')}
+                      >
+                        <Plus size={15} aria-hidden="true" /> Log Food
+                      </button>
                     </div>
                   );
                 })()}
-
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ width: '100%' }}
-                  onClick={() => handleLogSelected(selectedFood, 'SEARCH')}
-                >
-                  <Plus size={16} aria-hidden="true" /> Add to {mealSlot}
-                </button>
               </div>
             )}
           </div>
         )}
 
-        {/* 2. FREE BARCODE SCANNER */}
         {mode === 'BARCODE' && (
           <div className="stack">
-            <div className="notice-box">
-              <strong>Free Barcode Scanning Forever:</strong> Checks verified local USDA/Label DB
-              first, then isolated Open Food Facts fallback. No subscription paywall.
-            </div>
-            <div className="row-wrap">
-              <div className="field" style={{ flex: 1, marginBottom: 0 }}>
-                <label htmlFor="barcode-input">Enter or Scan Barcode (EAN/UPC)</label>
-                <input
-                  id="barcode-input"
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="e.g., 0894700010045"
-                  value={barcodeInput}
-                  onChange={(e) => setBarcodeInput(e.target.value)}
-                />
-              </div>
+            <div className="row">
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="Scan or type barcode (e.g. 0894700010045)"
+                value={barcodeInput}
+                onChange={(e) => setBarcodeInput(e.target.value)}
+              />
               <button
                 type="button"
-                className="btn btn-primary"
-                style={{ alignSelf: 'flex-end' }}
+                className="btn btn-primary btn-sm"
                 disabled={barcodeBusy}
                 onClick={() => handleBarcodeLookup(barcodeInput)}
               >
-                {barcodeBusy ? 'Looking up...' : 'Lookup Barcode'}
+                {barcodeBusy ? '...' : 'Find'}
               </button>
             </div>
             <div className="row-wrap">
-              <span className="card-subtitle">Quick test barcodes:</span>
               {[
-                { label: 'Greek Yogurt (0894700010045)', code: '0894700010045' },
-                { label: 'Whey Isolate (748927065848)', code: '748927065848' },
-                { label: 'Rolled Oats (0030000010204)', code: '0030000010204' },
-              ].map((sample) => (
+                { label: 'Greek Yogurt', code: '0894700010045' },
+                { label: 'Whey Isolate', code: '748927065848' },
+                { label: 'Rolled Oats', code: '0030000010204' },
+              ].map((b) => (
                 <button
-                  key={sample.code}
+                  key={b.code}
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => {
-                    setBarcodeInput(sample.code);
-                    handleBarcodeLookup(sample.code);
+                    setBarcodeInput(b.code);
+                    handleBarcodeLookup(b.code);
                   }}
                 >
-                  {sample.label}
+                  {b.label}
                 </button>
               ))}
             </div>
             {barcodeResult && (
-              <div className="card row-between" style={{ flexWrap: 'wrap' }}>
+              <div className="row-between card card-compact">
                 <div>
-                  <strong>{barcodeResult.name}</strong>{' '}
-                  <span className="badge badge-success">{barcodeResult.verificationBadge}</span>
+                  <strong>{barcodeResult.name}</strong>
                   <div className="card-subtitle">
-                    Per 100g: {!safer && `${barcodeResult.per100g.kcal} kcal · `}
-                    {barcodeResult.per100g.proteinG}g protein
+                    {!safer && `${barcodeResult.per100g.kcal} kcal/100g · `}
+                    {barcodeResult.per100g.proteinG}g P
                   </div>
                 </div>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => handleLogSelected(barcodeResult, 'BARCODE')}
+                  onClick={() => handleLogFood(barcodeResult, 'BARCODE')}
                 >
-                  Log 1 Serving to {mealSlot}
+                  Log
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* 3. AI MEAL PHOTO ESTIMATOR (MH-2 COMPLIANT) */}
         {mode === 'PHOTO' && (
           <div className="stack">
-            <div className="caution-box">
-              <strong>Measurement Honesty (MH-2):</strong> NIH 2026 testing found photo-only calorie
-              apps underestimate meals by ~250-345 kcal, especially oils/sauces. We decompose every
-              photo into editable ingredients with a kcal range and explicit cooking-oil toggle.
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label htmlFor="photo-upload">Take or Upload Meal Photo</label>
-                <input
-                  id="photo-upload"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handlePhotoAnalyze(file.name);
-                  }}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="photo-note">Optional Context Note (improves decomposition)</label>
-                <input
-                  id="photo-note"
-                  type="text"
-                  placeholder="e.g., grilled salmon & potatoes, restaurant stir-fry"
-                  value={photoNote}
-                  onChange={(e) => setPhotoNote(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="row-wrap">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => handlePhotoAnalyze(photoNote || 'chicken_rice_plate.jpg')}
-              >
-                <Sparkles size={14} aria-hidden="true" /> Analyze Photo / Run Demo Estimate
-              </button>
-            </div>
-
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handlePhotoAnalyze(f.name);
+              }}
+            />
+            <input
+              type="text"
+              placeholder="Optional note (e.g. grilled salmon & potatoes)"
+              value={photoNote}
+              onChange={(e) => setPhotoNote(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => handlePhotoAnalyze(photoNote || 'chicken_rice.jpg')}
+            >
+              <Sparkles size={14} aria-hidden="true" /> Estimate Meal Photo
+            </button>
             {photoEstimate && (
-              <div className="card" style={{ background: 'var(--surface-subtle)' }}>
-                <div className="row-between" style={{ flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+              <div className="card card-compact stack" style={{ background: 'var(--surface-subtle)' }}>
+                <div className="row-between">
                   <strong>{photoEstimate.mealTitle}</strong>
-                  <span className="badge badge-warm">Confidence: {photoEstimate.confidence.level} (MH-2)</span>
+                  <span className="badge badge-warm">
+                    {!safer
+                      ? `${photoEstimate.kcalRange[0]}-${photoEstimate.kcalRange[1]} kcal`
+                      : 'Verify portions'}
+                  </span>
                 </div>
-                {!safer && (
-                  <p className="card-subtitle" style={{ marginBottom: '0.6rem' }}>
-                    Estimated Range:{' '}
-                    <strong>
-                      {photoEstimate.kcalRange[0]} - {photoEstimate.kcalRange[1]} kcal
-                    </strong>{' '}
-                    (edit grams below before confirming)
-                  </p>
-                )}
-
-                <div className="stack">
-                  {photoEstimate.ingredients.map((ing) => (
-                    <div key={ing.id} className="row-between" style={{ gap: '0.5rem' }}>
-                      <label className="checkbox-row" style={{ flex: 1 }}>
-                        <input
-                          type="checkbox"
-                          checked={ing.included}
-                          onChange={(e) =>
-                            setPhotoEstimate({
-                              ...photoEstimate,
-                              ingredients: photoEstimate.ingredients.map((x) =>
-                                x.id === ing.id ? { ...x, included: e.target.checked } : x
-                              ),
-                            })
-                          }
-                        />
-                        <span>{ing.name}</span>
-                      </label>
+                {photoEstimate.ingredients.map((ing) => (
+                  <div key={ing.id} className="row-between">
+                    <label className="checkbox-row">
                       <input
-                        type="number"
-                        aria-label={`${ing.name} grams`}
-                        value={ing.estimatedGrams}
-                        style={{ width: 96, minHeight: 40 }}
+                        type="checkbox"
+                        checked={ing.included}
                         onChange={(e) =>
                           setPhotoEstimate({
                             ...photoEstimate,
                             ingredients: photoEstimate.ingredients.map((x) =>
-                              x.id === ing.id ? { ...x, estimatedGrams: Number(e.target.value) } : x
+                              x.id === ing.id ? { ...x, included: e.target.checked } : x
                             ),
                           })
                         }
                       />
-                      <span className="card-subtitle">g</span>
-                    </div>
-                  ))}
-                </div>
-
-                <hr className="divider" />
+                      <span>{ing.name}</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={ing.estimatedGrams}
+                      style={{ width: 84, minHeight: 38 }}
+                      onChange={(e) =>
+                        setPhotoEstimate({
+                          ...photoEstimate,
+                          ingredients: photoEstimate.ingredients.map((x) =>
+                            x.id === ing.id ? { ...x, estimatedGrams: Number(e.target.value) } : x
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                ))}
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
@@ -591,50 +661,79 @@ export const NutritionView: React.FC = () => {
                       setPhotoEstimate({ ...photoEstimate, oilSauceAdded: e.target.checked })
                     }
                   />
-                  <span>
-                    <strong>+ Cooking Oil / Butter / Sauce</strong> (adds {photoEstimate.oilTablespoons} tbsp olive oil ~124 kcal — strongly recommended for pan/restaurant meals)
-                  </span>
+                  <span>+ Cooking oil / butter / sauce (~1 tbsp)</span>
                 </label>
-
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ width: '100%', marginTop: '0.75rem' }}
-                  onClick={confirmPhotoEstimate}
-                >
-                  <Check size={16} aria-hidden="true" /> Confirm &amp; Log Decomposed Ingredients
+                <button type="button" className="btn btn-primary btn-sm" onClick={confirmPhotoEstimate}>
+                  <Check size={14} aria-hidden="true" /> Confirm &amp; Log
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* 4. BATCH COOKED RECIPE BUILDER */}
-        {mode === 'BATCH' && (
-          <form onSubmit={handleCreateBatchRecipe} className="stack">
-            <p className="card-subtitle">
-              Weigh the finished pot once so every future bowl logs accurately by exact cooked gram
-              weight.
-            </p>
+        {mode === 'QUICK' && (
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              quickAddFood(quickKcal, quickProtein, quickLabel, mealSlot);
+              setAddOpen(false);
+            }}
+          >
+            <div className="field">
+              <label htmlFor="m-q-label">Label</label>
+              <input id="m-q-label" type="text" value={quickLabel} onChange={(e) => setQuickLabel(e.target.value)} />
+            </div>
             <div className="grid-2">
               <div className="field">
-                <label htmlFor="batch-name">Recipe Name</label>
-                <input id="batch-name" type="text" value={recipeName} onChange={(e) => setRecipeName(e.target.value)} required />
+                <label htmlFor="m-q-kcal">Calories</label>
+                <input id="m-q-kcal" type="number" value={quickKcal} onChange={(e) => setQuickKcal(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label htmlFor="batch-total">Total Finished Cooked Weight (g)</label>
-                <input id="batch-total" type="number" min={50} value={cookedWeightG} onChange={(e) => setCookedWeightG(Number(e.target.value))} required />
+                <label htmlFor="m-q-prot">Protein (g)</label>
+                <input id="m-q-prot" type="number" value={quickProtein} onChange={(e) => setQuickProtein(Number(e.target.value))} />
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary">
+              Quick Add
+            </button>
+          </form>
+        )}
+
+        {mode === 'BATCH' && (
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const resolved = batchItems
+                .map((b) => {
+                  const food = allFoods.find((f) => f.id === b.foodId);
+                  return food ? { food, grams: b.grams } : null;
+                })
+                .filter((x): x is { food: FoodItem; grams: number } => Boolean(x));
+              if (resolved.length === 0) return;
+              const batchFood = NutritionPlanner.createBatchRecipe(recipeName, resolved, cookedWeightG);
+              addCustomFood(batchFood);
+              setSelectedFood(batchFood);
+              setMode('SEARCH');
+            }}
+          >
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="m-b-name">Recipe Name</label>
+                <input id="m-b-name" type="text" value={recipeName} onChange={(e) => setRecipeName(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="m-b-wt">Total Cooked Weight (g)</label>
+                <input id="m-b-wt" type="number" value={cookedWeightG} onChange={(e) => setCookedWeightG(Number(e.target.value))} />
               </div>
             </div>
             {batchItems.map((row, idx) => (
               <div key={idx} className="row">
                 <select
-                  aria-label={`Ingredient ${idx + 1}`}
                   value={row.foodId}
                   onChange={(e) =>
-                    setBatchItems((prev) =>
-                      prev.map((x, i) => (i === idx ? { ...x, foodId: e.target.value } : x))
-                    )
+                    setBatchItems((p) => p.map((x, i) => (i === idx ? { ...x, foodId: e.target.value } : x)))
                   }
                 >
                   {allFoods.map((f) => (
@@ -645,122 +744,22 @@ export const NutritionView: React.FC = () => {
                 </select>
                 <input
                   type="number"
-                  aria-label={`Ingredient ${idx + 1} grams`}
                   value={row.grams}
-                  style={{ width: 110 }}
+                  style={{ width: 96 }}
                   onChange={(e) =>
-                    setBatchItems((prev) =>
-                      prev.map((x, i) => (i === idx ? { ...x, grams: Number(e.target.value) } : x))
+                    setBatchItems((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, grams: Number(e.target.value) } : x))
                     )
                   }
                 />
-                <span className="card-subtitle">g</span>
               </div>
             ))}
-            <div className="row-wrap">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setBatchItems((p) => [...p, { foodId: allFoods[0].id, grams: 150 }])}
-              >
-                + Add Ingredient
-              </button>
-              <button type="submit" className="btn btn-primary btn-sm">
-                Save Batch Recipe to Library
-              </button>
-            </div>
+            <button type="submit" className="btn btn-primary btn-sm">
+              Save Cooked Batch Recipe
+            </button>
           </form>
         )}
-
-        {/* 5. QUICK ADD (LOOSE TRACKING, JD-11) */}
-        {mode === 'QUICK' && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              quickAddFood(quickKcal, quickProtein, quickLabel, mealSlot);
-            }}
-            className="grid-3"
-          >
-            <div className="field">
-              <label htmlFor="qa-label">Description</label>
-              <input id="qa-label" type="text" value={quickLabel} onChange={(e) => setQuickLabel(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="qa-kcal">Calories (kcal)</label>
-              <input id="qa-kcal" type="number" inputMode="numeric" min={0} value={quickKcal} onChange={(e) => setQuickKcal(Number(e.target.value))} />
-            </div>
-            <div className="field">
-              <label htmlFor="qa-prot">Protein (g)</label>
-              <input id="qa-prot" type="number" inputMode="decimal" min={0} value={quickProtein} onChange={(e) => setQuickProtein(Number(e.target.value))} />
-            </div>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <button type="submit" className="btn btn-primary">
-                <Zap size={15} aria-hidden="true" /> Quick Add to {mealSlot}
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
-
-      {/* Today's Food Log + Meal Ideas for Remaining Macros */}
-      <div className="grid-2">
-        <section className="card">
-          <h2 className="card-title" style={{ marginBottom: '0.75rem' }}>
-            Today’s Logged Entries ({todayLogs.length})
-          </h2>
-          {todayLogs.length === 0 ? (
-            <p className="card-subtitle">Nothing logged today yet — search, scan a barcode, or quick-add above.</p>
-          ) : (
-            <div className="stack">
-              {todayLogs.map((entry) => (
-                <div key={entry.id} className="row-between" style={{ padding: '0.55rem 0', borderBottom: '1px solid var(--border)' }}>
-                  <div>
-                    <div className="row-wrap">
-                      <strong>{entry.foodName}</strong>
-                      <span className="badge">{entry.meal}</span>
-                      <span className="badge">{entry.method}</span>
-                    </div>
-                    <div className="card-subtitle">
-                      {entry.resolvedGrams}g · {!safer && `${entry.kcal} kcal · `}
-                      <strong>{entry.proteinG}g P</strong> · {entry.carbG}g C · {entry.fatG}g F
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    aria-label={`Remove ${entry.foodName}`}
-                    onClick={() => deleteFoodLog(entry.id)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="card">
-          <h2 className="card-title">Smart Meal Ideas ({state.dietaryProfile.pattern})</h2>
-          <p className="card-subtitle" style={{ marginBottom: '0.75rem' }}>
-            Tailored to your remaining protein ({Math.round(remProtein)}g) and dietary profile — zero
-            food shaming (JD-7, JD-11).
-          </p>
-          <div className="stack">
-            {mealIdeas.map((idea) => (
-              <div key={idea.id} className="notice-box" style={{ padding: '0.7rem 0.85rem' }}>
-                <div className="row-between">
-                  <strong>{idea.title}</strong>
-                  <span className="badge">{idea.prepMinutes} min</span>
-                </div>
-                <div className="card-subtitle" style={{ marginTop: '0.25rem' }}>
-                  {!safer && `${idea.kcal} kcal · `}
-                  <strong>{idea.proteinG}g protein</strong> · {idea.fiberG}g fiber
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
+      </ModalDialog>
     </div>
   );
 };

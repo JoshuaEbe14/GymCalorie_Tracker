@@ -5,6 +5,7 @@ import { AICoachService, type CoachDomainContext } from '../domain/aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../domain/bodyMetrics';
 import { EvidenceRegistry } from '../domain/evidenceRegistry';
 import { NutritionPlanner } from '../domain/nutrition';
+import { mapGoalToPreset, type TrainingGoalPreset } from '../domain/oneRepMax';
 import { computeAgeYears, SafetyGuard } from '../domain/safetyGuard';
 import { TrainingPlanService, WorkoutReviewAnalyzer } from '../domain/training';
 import type {
@@ -44,6 +45,16 @@ import type {
 } from '../domain/types';
 import { NotificationEngine, WearableSyncService } from '../domain/wearablesAndNotifications';
 
+export interface SmartwatchConnection {
+  connected: boolean;
+  provider: WearableSample['provider'];
+  deviceName: string;
+  autoSyncEnabled: boolean;
+  lastSyncedAt: string;
+  includeActiveBurnInDisplay: boolean;
+  dailyStepGoal: number;
+}
+
 export interface PersistedAppState {
   profile: UserProfile;
   selfReportedBodyType?: BodyTypePhenotype;
@@ -60,8 +71,11 @@ export interface PersistedAppState {
   gyms: GymProfile[];
   trainingHistory: TrainingHistory;
   trainingPlan: TrainingPlan;
+  oneRepMaxes: Record<string, number>;
+  trainingGoalPreset: TrainingGoalPreset;
   completedWorkouts: CompletedWorkout[];
   wearableSamples: WearableSample[];
+  smartwatch: SmartwatchConnection;
   decisionRecords: DecisionRecord[];
   authIdentities: AuthIdentity[];
   coachMemories: CoachMemoryEntry[];
@@ -211,6 +225,48 @@ function buildStarterState(): PersistedAppState {
   ];
 
   const wearableSamples: WearableSample[] = [
+    // 7-day automatic smartwatch calorie & step history for clean progress charts
+    ...[6, 5, 4, 3, 2, 1].flatMap((daysBack) => {
+      const d = isoDaysAgo(daysBack);
+      const kcalPattern = [480, 390, 560, 420, 610, 445][6 - daysBack];
+      const stepsPattern = [9400, 7850, 10820, 8300, 11400, 8920][6 - daysBack];
+      const sleepPattern = [7.6, 7.1, 7.8, 6.9, 7.5, 7.3][6 - daysBack];
+      return [
+        {
+          id: `ws-kcal-hist-${daysBack}`,
+          type: 'ACTIVE_KCAL' as const,
+          date: d,
+          start: `${d}T07:00:00Z`,
+          end: `${d}T22:00:00Z`,
+          value: kcalPattern,
+          device: 'Apple Watch Series 10',
+          provider: 'APPLE_HEALTHKIT' as const,
+          sourcePriority: 'DEDICATED_WEARABLE' as const,
+        },
+        {
+          id: `ws-steps-hist-${daysBack}`,
+          type: 'STEPS' as const,
+          date: d,
+          start: `${d}T07:00:00Z`,
+          end: `${d}T22:00:00Z`,
+          value: stepsPattern,
+          device: 'Apple Watch Series 10',
+          provider: 'APPLE_HEALTHKIT' as const,
+          sourcePriority: 'DEDICATED_WEARABLE' as const,
+        },
+        {
+          id: `ws-sleep-hist-${daysBack}`,
+          type: 'SLEEP_HOURS' as const,
+          date: d,
+          start: `${d}T00:00:00Z`,
+          end: `${d}T07:30:00Z`,
+          value: sleepPattern,
+          device: 'Apple Watch Series 10',
+          provider: 'APPLE_HEALTHKIT' as const,
+          sourcePriority: 'DEDICATED_WEARABLE' as const,
+        },
+      ];
+    }),
     {
       id: 'ws-sleep-1',
       type: 'SLEEP_HOURS',
@@ -228,7 +284,7 @@ function buildStarterState(): PersistedAppState {
       date: today,
       start: `${today}T07:30:00Z`,
       end: `${today}T18:00:00Z`,
-      value: 7420,
+      value: 8420,
       device: 'Apple Watch Series 10',
       provider: 'APPLE_HEALTHKIT',
       sourcePriority: 'DEDICATED_WEARABLE',
@@ -250,7 +306,7 @@ function buildStarterState(): PersistedAppState {
       date: today,
       start: `${today}T07:30:00Z`,
       end: `${today}T18:00:00Z`,
-      value: 410,
+      value: 465,
       device: 'Apple Watch Series 10',
       provider: 'APPLE_HEALTHKIT',
       sourcePriority: 'DEDICATED_WEARABLE',
@@ -279,6 +335,18 @@ function buildStarterState(): PersistedAppState {
     },
   ];
 
+  const oneRepMaxes: Record<string, number> = {
+    'ex-barbell-bench': 90,
+    'ex-machine-chest-press': 95,
+    'ex-barbell-back-squat': 125,
+    'ex-hack-squat': 130,
+    'ex-rdl': 120,
+    'ex-chest-supported-row': 80,
+    'ex-lat-pulldown': 80,
+    'ex-seated-db-ohp': 55,
+  };
+  const trainingGoalPreset: TrainingGoalPreset = mapGoalToPreset(goal.type);
+
   const recovery = WearableSyncService.computeRecoveryReadiness(7.4, 66, 57);
   const trainingPlan = TrainingPlanService.buildPlan({
     history: trainingHistory,
@@ -287,7 +355,19 @@ function buildStarterState(): PersistedAppState {
     availableEquipment: commercialEquipment.map((e) => e.type),
     activities,
     recovery,
+    oneRepMaxes,
+    goalPreset: trainingGoalPreset,
   });
+
+  const smartwatch: SmartwatchConnection = {
+    connected: true,
+    provider: 'APPLE_HEALTHKIT',
+    deviceName: 'Apple Watch Series 10',
+    autoSyncEnabled: true,
+    lastSyncedAt: new Date().toISOString(),
+    includeActiveBurnInDisplay: true,
+    dailyStepGoal: 9000,
+  };
 
   const starterLogs: FoodLogEntry[] = [
     {
@@ -436,8 +516,11 @@ function buildStarterState(): PersistedAppState {
     gyms,
     trainingHistory,
     trainingPlan,
+    oneRepMaxes,
+    trainingGoalPreset,
     completedWorkouts: [],
     wearableSamples,
+    smartwatch,
     decisionRecords: [initialDecision],
     authIdentities: [
       {
@@ -513,6 +596,10 @@ export interface AppContextValue {
   addInjury: (inj: Omit<InjuryRecord, 'id'>) => void;
   removeInjury: (id: string) => void;
   saveCompletedWorkout: (workout: Omit<CompletedWorkout, 'id'>, review: WorkoutReview) => ReturnType<typeof WorkoutReviewAnalyzer.analyze>;
+  setOneRepMax: (exerciseId: string, oneRepMaxKg: number) => void;
+  setTrainingGoalPreset: (preset: TrainingGoalPreset) => void;
+  updateSmartwatchSettings: (patch: Partial<SmartwatchConnection>) => void;
+  autoSyncSmartwatchNow: (providerOverride?: WearableSample['provider']) => void;
   syncWearableDemo: (provider: WearableSample['provider'], sleepHours: number, steps: number, activeKcal: number, hrvMs: number) => void;
   askCoach: (query: string) => AIConversationTurn;
   confirmCoachAction: (turnId: string, action: ProposedActionCard) => void;
@@ -554,7 +641,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     OfflineStorageAdapter.load<PersistedAppState>(STORAGE_KEY).then((saved) => {
       if (active && saved && saved.profile) {
-        setState(saved);
+        const starter = buildStarterState();
+        setState({
+          ...starter,
+          ...saved,
+          oneRepMaxes: saved.oneRepMaxes ?? starter.oneRepMaxes,
+          trainingGoalPreset: saved.trainingGoalPreset ?? starter.trainingGoalPreset,
+          smartwatch: saved.smartwatch ?? starter.smartwatch,
+        });
       }
       if (active) setLoaded(true);
     });
@@ -613,11 +707,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const recovery = useMemo(() => {
-    const sleep = dedupedWearables.find((s) => s.type === 'SLEEP_HOURS')?.value ?? 7.4;
-    const hrv = dedupedWearables.find((s) => s.type === 'HRV_MS')?.value;
-    const rhr = dedupedWearables.find((s) => s.type === 'RESTING_HR')?.value;
+    const todayWearables = dedupedWearables.filter((s) => s.date === todayIso);
+    const pool = todayWearables.length > 0 ? todayWearables : dedupedWearables;
+    const sleep = pool.find((s) => s.type === 'SLEEP_HOURS')?.value ?? 7.4;
+    const hrv = pool.find((s) => s.type === 'HRV_MS')?.value;
+    const rhr = pool.find((s) => s.type === 'RESTING_HR')?.value;
     return WearableSyncService.computeRecoveryReadiness(sleep, hrv, rhr);
-  }, [dedupedWearables]);
+  }, [dedupedWearables, todayIso]);
 
   const activeGym = useMemo(
     () => state.gyms.find((g) => g.isActive) ?? state.gyms[0],
@@ -1102,6 +1198,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           modeOverride: opts?.modeOverride,
           startDayOffset: opts?.startDayOffset ?? prev.trainingPlan.startDayOffset,
           recovery,
+          oneRepMaxes: prev.oneRepMaxes,
+          goalPreset: prev.trainingGoalPreset,
         });
         return {
           ...prev,
@@ -1297,6 +1395,127 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return outcome;
     },
     [state.completedWorkouts, state.profile.id, state.injuries, activeGym.equipment, notify]
+  );
+
+  const setOneRepMax = useCallback(
+    (exerciseId: string, oneRepMaxKg: number) => {
+      const clean = Math.max(5, Number(oneRepMaxKg.toFixed(1)));
+      setState((prev) => {
+        const nextMaxes = { ...prev.oneRepMaxes, [exerciseId]: clean };
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase: prev.dietPhase.type,
+          injuries: prev.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+          oneRepMaxes: nextMaxes,
+          goalPreset: prev.trainingGoalPreset,
+        });
+        return { ...prev, oneRepMaxes: nextMaxes, trainingPlan: nextPlan };
+      });
+      notify(`Updated 1RM (${clean} kg) and recalculated working weights.`);
+    },
+    [notify, recovery]
+  );
+
+  const setTrainingGoalPreset = useCallback(
+    (preset: TrainingGoalPreset) => {
+      setState((prev) => {
+        const gym = prev.gyms.find((g) => g.isActive) ?? prev.gyms[0];
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase:
+            preset === 'FAT_LOSS'
+              ? 'CUT'
+              : preset === 'LEAN_BULK' || preset === 'MUSCLE_GAIN'
+                ? 'GAIN'
+                : preset === 'RECOMP'
+                  ? 'RECOMP'
+                  : 'MAINTENANCE',
+          injuries: prev.injuries,
+          availableEquipment: gym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: prev.trainingPlan.mode,
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+          oneRepMaxes: prev.oneRepMaxes,
+          goalPreset: preset,
+        });
+        return { ...prev, trainingGoalPreset: preset, trainingPlan: nextPlan };
+      });
+      notify(`Recalculated 1RM working loads for ${preset.replace(/_/g, ' ').toLowerCase()}.`);
+    },
+    [notify, recovery]
+  );
+
+  const updateSmartwatchSettings = useCallback((patch: Partial<SmartwatchConnection>) => {
+    setState((prev) => ({
+      ...prev,
+      smartwatch: { ...prev.smartwatch, ...patch },
+    }));
+  }, []);
+
+  const autoSyncSmartwatchNow = useCallback(
+    (providerOverride?: WearableSample['provider']) => {
+      const provider = providerOverride ?? state.smartwatch.provider;
+      const deviceNames: Record<WearableSample['provider'], string> = {
+        APPLE_HEALTHKIT: 'Apple Watch Series 10',
+        ANDROID_HEALTH_CONNECT: 'Pixel Watch 3 (Health Connect)',
+        GARMIN: 'Garmin Forerunner 965',
+        OURA: 'Oura Ring Gen 4',
+        WHOOP: 'WHOOP 4.0',
+        MANUAL: 'Manual Entry',
+      };
+      const existingSteps =
+        dedupedWearables.find((s) => s.date === todayIso && s.type === 'STEPS')?.value ?? 8200;
+      const existingKcal =
+        dedupedWearables.find((s) => s.date === todayIso && s.type === 'ACTIVE_KCAL')?.value ?? 450;
+      const nextSteps = existingSteps + 340;
+      const nextKcal = existingKcal + 28;
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => ({
+        ...prev,
+        smartwatch: {
+          ...prev.smartwatch,
+          connected: true,
+          provider,
+          deviceName: deviceNames[provider],
+          lastSyncedAt: nowIso,
+        },
+        wearableSamples: [
+          {
+            id: `ws-auto-steps-${Date.now()}`,
+            type: 'STEPS',
+            date: todayIso,
+            start: `${todayIso}T07:00:00Z`,
+            end: nowIso,
+            value: nextSteps,
+            device: deviceNames[provider],
+            provider,
+            sourcePriority: 'DEDICATED_WEARABLE',
+          },
+          {
+            id: `ws-auto-kcal-${Date.now()}`,
+            type: 'ACTIVE_KCAL',
+            date: todayIso,
+            start: `${todayIso}T07:00:00Z`,
+            end: nowIso,
+            value: nextKcal,
+            device: deviceNames[provider],
+            provider,
+            sourcePriority: 'DEDICATED_WEARABLE',
+          },
+          ...prev.wearableSamples,
+        ],
+      }));
+      notify(`Synced ${deviceNames[provider]} · ${nextKcal} active kcal & ${nextSteps.toLocaleString()} steps.`);
+    },
+    [dedupedWearables, notify, state.smartwatch.provider, todayIso]
   );
 
   const syncWearableDemo: AppContextValue['syncWearableDemo'] = useCallback(
@@ -1639,6 +1858,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addInjury,
     removeInjury,
     saveCompletedWorkout,
+    setOneRepMax,
+    setTrainingGoalPreset,
+    updateSmartwatchSettings,
+    autoSyncSmartwatchNow,
     syncWearableDemo,
     askCoach,
     confirmCoachAction,
