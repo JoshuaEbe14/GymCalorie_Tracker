@@ -7,8 +7,10 @@ import {
   Disc3,
   Dumbbell,
   Plane,
+  PlayCircle,
   Plus,
   Settings2,
+  ShieldAlert,
   Shuffle,
   SkipForward,
   Timer,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import { NativeBridge } from '../adapters/nativeBridge';
 import { pickRandomWeightEquivalent } from '../domain/achievements';
+import { getInjuryWarningForExercise } from '../domain/exerciseDemos';
 import {
   estimateOneRepMax,
   prescribeFromOneRepMax,
@@ -37,6 +40,7 @@ import type {
 } from '../domain/types';
 import { calculateBarbellPlates } from '../domain/utilities';
 import { useApp } from '../services/appStore';
+import { ExerciseDemoModal } from './ExerciseDemoModal';
 import { ModalDialog } from './ModalDialog';
 import { MuscleAnatomyMap } from './MuscleAnatomyMap';
 import {
@@ -109,6 +113,7 @@ export const TrainingView: React.FC = () => {
 
   // Modals (keeps main screen super clean!)
   const [swapTargetId, setSwapTargetId] = useState<string | null>(null);
+  const [demoExerciseId, setDemoExerciseId] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [celebration, setCelebration] = useState<CelebrationPayload | null>(null);
@@ -515,6 +520,11 @@ export const TrainingView: React.FC = () => {
             const rows = sessionRows[ex.id] ?? [];
             let workingCounter = 0;
             const prevLift = previousLiftByExercise[ex.id];
+            const injuryInfo = getInjuryWarningForExercise(
+              ex,
+              state.injuries,
+              activeGym.equipment.map((e) => e.type)
+            );
             const bestDoneE1rm = rows
               .filter((r) => r.done && r.setType === 'WORKING')
               .reduce((max, r) => Math.max(max, estimateOneRepMax(r.weightKg, r.reps)), 0);
@@ -527,15 +537,47 @@ export const TrainingView: React.FC = () => {
                 className="card"
                 style={{
                   borderColor:
-                    focusedExerciseId === ex.id ? '#22f39b' : 'var(--border)',
+                    injuryInfo.flagged
+                      ? 'var(--warm)'
+                      : focusedExerciseId === ex.id
+                        ? '#22f39b'
+                        : 'var(--border)',
                 }}
               >
                 <div className="row-between" style={{ marginBottom: '0.65rem', flexWrap: 'wrap' }}>
                   <div>
-                    <div className="row-wrap" style={{ gap: '0.4rem' }}>
-                      <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--brand)' }}>
+                    <div className="row-wrap" style={{ gap: '0.4rem', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        onClick={() => setDemoExerciseId(ex.id)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          textAlign: 'left',
+                          fontWeight: 700,
+                          fontSize: '1.02rem',
+                          color: 'var(--brand)',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.35rem',
+                        }}
+                        title="Tap for 1-tap exercise demo, cues & static 3D muscle highlight"
+                      >
+                        <PlayCircle size={16} aria-hidden="true" />
                         {ex.name}
-                      </div>
+                      </button>
+                      {injuryInfo.flagged && (
+                        <button
+                          type="button"
+                          className="badge badge-warm"
+                          style={{ border: 'none', cursor: 'pointer' }}
+                          onClick={() => setDemoExerciseId(ex.id)}
+                        >
+                          <ShieldAlert size={11} aria-hidden="true" /> Injury Flag · Tap for Safe Swap
+                        </button>
+                      )}
                       {isLivePr && (
                         <span className="badge badge-warm tabular">
                           🏆 New e1RM PR: {bestDoneE1rm}kg
@@ -572,6 +614,14 @@ export const TrainingView: React.FC = () => {
                     </div>
                   </div>
                   <div className="row-wrap" style={{ gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setDemoExerciseId(ex.id)}
+                      title="Open movement demo, cues & muscles worked"
+                    >
+                      <PlayCircle size={14} aria-hidden="true" /> Demo
+                    </button>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -629,14 +679,32 @@ export const TrainingView: React.FC = () => {
                           {row.setType === 'WARMUP' ? 'W' : workingCounter}
                         </span>
 
-                        <span
+                        <button
+                          type="button"
+                          onClick={() => setDemoExerciseId(ex.id)}
                           className="tabular"
-                          style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 600 }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            textAlign: 'left',
+                            fontSize: '0.8rem',
+                            color: 'var(--text-muted)',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.25rem',
+                          }}
+                          title={`Tap for ${ex.name} demo & cues`}
                         >
-                          {row.setType === 'WARMUP'
-                            ? 'Warm-up'
-                            : `${pe.prescription.targetWeightKg ?? row.weightKg}kg × ${pe.prescription.repRange[0]}-${pe.prescription.repRange[1]}`}
-                        </span>
+                          <PlayCircle size={12} color="var(--brand)" aria-hidden="true" />
+                          <span>
+                            {row.setType === 'WARMUP'
+                              ? 'Warm-up'
+                              : `${pe.prescription.targetWeightKg ?? row.weightKg}kg × ${pe.prescription.repRange[0]}-${pe.prescription.repRange[1]}`}
+                          </span>
+                        </button>
 
                         <input
                           type="number"
@@ -1330,6 +1398,15 @@ export const TrainingView: React.FC = () => {
           );
         })()}
       </ModalDialog>
+
+      {/* 1-Tap Exercise Demo & Technique Sheet (Licensed Clip + Static 3D Muscle Highlight + Cues + Injury Swap) */}
+      <ExerciseDemoModal
+        exercise={demoExerciseId ? EXERCISE_LIBRARY.find((e) => e.id === demoExerciseId) ?? null : null}
+        injuries={state.injuries}
+        availableEquipment={activeGym.equipment.map((e) => e.type)}
+        onSwapExercise={swapExerciseInPlan}
+        onClose={() => setDemoExerciseId(null)}
+      />
 
       {/* Cute Hevy-Style Post-Workout Weight Equivalent Celebration Modal */}
       <WorkoutCelebrationModal

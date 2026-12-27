@@ -12,6 +12,10 @@ import {
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
+import {
+  getExerciseDemoGuide,
+  getInjuryWarningForExercise,
+} from '../exerciseDemos';
 import { GoalService, NutritionPlanner } from '../nutrition';
 import {
   analyzeBodyFatStorage,
@@ -794,5 +798,39 @@ describe('Module 7: Small-Group Weekly Effort Squad & Daily-Driver Utilities', (
     expect(mfpRes.format).toBe('MYFITNESSPAL');
     expect(mfpRes.importedFoodLogs).toHaveLength(1);
     expect(mfpRes.importedFoodLogs[0].proteinG).toBe(42);
+  });
+});
+
+describe('Exercise Demos, Form Cues & Same-Screen Injury Swaps (Section 6.6)', () => {
+  it('provides licensed provider metadata, 3 cues, 2 mistakes, and Jeff Nippard link for every exercise without YouTube clips', () => {
+    for (const ex of EXERCISE_LIBRARY) {
+      const guide = getExerciseDemoGuide(ex);
+      expect(['MUSCLEWIKI', 'EXERCISEDB']).toContain(guide.provider);
+      expect(guide.formCues).toHaveLength(3);
+      expect(guide.commonMistakes).toHaveLength(2);
+      expect(guide.nippardVideoUrl).toContain('Jeff+Nippard');
+      expect(guide.licensedClipUrl ?? '').not.toMatch(/youtube\.com|youtu\.be/i);
+    }
+  });
+
+  it('flags exercises conflicting with an active injury and surfaces safe alternatives on the same screen', () => {
+    const bench = EXERCISE_LIBRARY.find((e) => e.id === 'ex-barbell-bench')!;
+    const check = getInjuryWarningForExercise(
+      bench,
+      [
+        {
+          id: 'inj-sh',
+          bodyRegion: 'SHOULDER',
+          side: 'LEFT',
+          status: 'ACTIVE',
+          professionallyDiagnosed: false,
+          painfulMovements: ['Flat bench'],
+        },
+      ],
+      ['CABLE', 'DUMBBELL', 'BENCH', 'BARBELL']
+    );
+    expect(check.flagged).toBe(true);
+    expect(check.flaggedRegions).toContain('SHOULDER');
+    expect(check.safeAlternatives.some((a) => a.id === 'ex-seated-cable-fly')).toBe(true);
   });
 });

@@ -450,6 +450,23 @@ Built **after** canonical accounts and cloud sync (Module 6), grounded in Zhang 
    * **Opt-In, Private by Default & `SaferMode` Exclusion:** Separate explicit consent for sharing workout/step consistency with friends; anyone with `SaferMode` enabled is automatically excluded from all comparisons.
    * **Low-Moderation Interactions:** Preset reaction chips (`Crushing it!`, `Nice PR!`, `Consistency!`) instead of free-text comments or user-uploaded photos.
 
+## 6.6 Exercise Demos & Technique Sheets (`ExerciseDemoGuide`)
+
+Split intentionally into two decoupled parts so users get crisp, fast form guidance right on the gym floor without brittle 3D animation rigging:
+
+1. **Licensed Movement Clip (License It, Never Rig or Scrape YouTube):**
+   * Uses short, looping video/GIF demonstrations licensed from **ExerciseDB** or **MuscleWiki** (verify commercial redistribution license before shipping; never embed or scrape YouTube clips).
+   * **On-Device Offline Caching:** Active workout session clips are cached in device storage (`evidfit-exercise-clips-v1` Cache Storage / Capacitor Filesystem) so demos play instantaneously even with zero gym-floor cell signal.
+2. **Static 3D Muscle Highlight (Existing 3D Anatomy Model):**
+   * Reuses the lazy-loaded Z-Anatomy 3D muscular exoskeleton with **primary muscles** highlighted strongly (emerald) and **secondary synergists** in a lighter shade (cyan).
+   * Kept **static** rather than phase-synced per rep — muscles remain active across the entire movement, so rep-phase highlighting can teach the wrong mental model.
+3. **Coaching Cues, Common Mistakes & Deep-Dive Link:**
+   * Paired alongside the clip: **2–3 short cues** (e.g., *"Lower for 2–4 seconds"*, *"Full stretch at the bottom"*), **1–2 common mistakes**, and an outbound link to the matching **Jeff Nippard** technique video for full breakdown.
+4. **1-Tap Placement & Same-Screen Injury Swaps:**
+   * Accessible in **1 tap directly from the set row or exercise title** during a workout and dismissed in 1 tap so it never blocks set logging.
+   * If the exercise triggers any of the user's active injury flags, the demo sheet surfaces the **injury caution + 1-tap safe alternatives** on the very same screen.
+5. **Explicit Non-Goal (MVP):** Camera-based AI form checking is intentionally excluded; a demo clip shows what the lift looks like rather than diagnosing live user biomechanics.
+
 ## 7. APIs, Build Sequencing & Competitor Differentiation Summary
 
 ### 7.1 Recommended Build Order & Sequencing
@@ -484,6 +501,6 @@ Built **after** canonical accounts and cloud sync (Module 6), grounded in Zhang 
 
 1. **Clinical Sign-Off:** Have a registered dietitian and a physiotherapist review `SafetyGuard` calorie/BF% floors, body-type pathways, `InjuryScreeningService` red-flag rules, and fixed clinical safety templates for `AICoachService`.
 
-2. **Attribution & Legal Check:** Citing and deep-linking Jeff Nippard's public videos is standard attribution, while marketing the app as an endorsed "Jeff Nippard method" requires explicit permission or legal review. Spot-check transcript-summarized rules against the original videos before launch.
+2. **Attribution & Legal Check:** Citing and deep-linking Jeff Nippard's public videos is standard attribution, while marketing the app as an endorsed "Jeff Nippard method" requires explicit permission or legal review. Spot-check transcript-summarized rules against the original videos before launch, and verify commercial redistribution licensing for **ExerciseDB / MuscleWiki** movement clips before shipping (never pull demo clips from YouTube).
 
 3. **Launch Scope & Wording Checks:** Confirm launch platform order (iOS/Android), launch region (for default BMI bands and regional food DB), and avoid medical-device terminology in user-facing UI (use **"Anatomy View"** and **"Safety Check"** instead of "Clinical"). Prioritize cloud sign-in/sync, live camera barcode scanning, native HealthKit/Health Connect, iOS build, fast repeat logging, and Hevy/Strong/MyFitnessPal CSV import, then run a 2-week pilot with 5–10 real users measuring meal-logging time and Day-7 retention.
