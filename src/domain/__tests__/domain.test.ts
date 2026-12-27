@@ -7,6 +7,10 @@ import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
 import { GoalService, NutritionPlanner } from '../nutrition';
+import {
+  analyzeBodyFatStorage,
+  categorizeDailyProteinsAndFats,
+} from '../nutritionQuality';
 import { estimateOneRepMax, prescribeFromOneRepMax } from '../oneRepMax';
 import {
   analyzeBodyCompReport,
@@ -589,5 +593,64 @@ describe('Hevy-Style Cute Weight Equivalent Achievements', () => {
       new Set(badges.map((b) => b.id))
     );
     expect(secondPass).toHaveLength(0);
+  });
+});
+
+describe('Protein/Fat Quality Categorization & InBody 770 Fat-Storage Map', () => {
+  it('categorizes daily proteins and fats accurately into quality buckets', () => {
+    const sampleLogs: FoodLogEntry[] = [
+      {
+        id: 'f1',
+        date: '2026-12-28',
+        meal: 'LUNCH',
+        foodItemId: 'fdc-salmon-atlantic',
+        foodName: 'Atlantic Salmon Fillet (Baked)',
+        portion: { kind: 'GRAMS', value: 150 },
+        resolvedGrams: 150,
+        kcal: 309,
+        proteinG: 33.2,
+        fatG: 18.6,
+        carbG: 0,
+        fiberG: 0,
+        method: 'SEARCH',
+        confidence: { level: 'HIGH', reason: 'Verified' },
+      },
+      {
+        id: 'f2',
+        date: '2026-12-28',
+        meal: 'DINNER',
+        foodItemId: 'fdc-extra-firm-tofu',
+        foodName: 'Extra-Firm Tofu',
+        portion: { kind: 'GRAMS', value: 175 },
+        resolvedGrams: 175,
+        kcal: 252,
+        proteinG: 27.7,
+        fatG: 15.2,
+        carbG: 4.9,
+        fiberG: 4.0,
+        method: 'SEARCH',
+        confidence: { level: 'HIGH', reason: 'Verified' },
+      },
+    ];
+    const res = categorizeDailyProteinsAndFats(sampleLogs);
+    expect(res.proteins.completeAnimalG).toBeCloseTo(33.2, 1);
+    expect(res.proteins.completePlantSoyG).toBeCloseTo(27.7, 1);
+    expect(res.fats.omega3RichG).toBeGreaterThan(5);
+    expect(res.fats.unsaturatedHealthyG).toBeGreaterThan(res.fats.saturatedG);
+  });
+
+  it('maps anatomical fat storage (visceral & subcutaneous depots) from InBody 770 scan', () => {
+    const scan = { ...createSampleInBody770Report(), id: 'inb-770' };
+    const map = analyzeBodyFatStorage({
+      latestReport: scan,
+      fallbackWeightKg: 70.4,
+      fallbackBfPct: 13.5,
+      sex: 'MALE',
+      todayIso: '2026-12-28',
+    });
+    expect(map.visceralStatus).toBe('HEALTHY');
+    expect(map.totalFatMassKg).toBe(9.5);
+    expect(map.regions).toHaveLength(4);
+    expect(map.regions.find((r) => r.id === 'VISCERAL')?.kg).toBeLessThan(1.5);
   });
 });

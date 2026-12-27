@@ -33,6 +33,7 @@ import type {
 } from '../domain/types';
 import { useApp } from '../services/appStore';
 import { ModalDialog } from './ModalDialog';
+import { MuscleAnatomyMap } from './MuscleAnatomyMap';
 import {
   WorkoutCelebrationModal,
   type CelebrationPayload,
@@ -87,6 +88,7 @@ export const TrainingView: React.FC = () => {
 
   const [tab, setTab] = useState<'WORKOUT' | 'ONE_RM' | 'VOLUME'>('WORKOUT');
   const [selectedSessionIdx, setSelectedSessionIdx] = useState(0);
+  const [focusedExerciseId, setFocusedExerciseId] = useState<string | null>(null);
 
   // Hevy-style live session rows keyed by exerciseId
   const [sessionRows, setSessionRows] = useState<Record<string, DraftSetRow[]>>({});
@@ -121,6 +123,39 @@ export const TrainingView: React.FC = () => {
 
   const plan = state.trainingPlan;
   const session = plan.sessions[selectedSessionIdx] ?? plan.sessions[0];
+
+  // Compute active muscles for the Glowing Muscle HUD (either tapped exercise or full session)
+  const hudMuscleFocus = useMemo(() => {
+    if (!session) return { primary: [], secondary: [], label: 'Session Focus' };
+    if (focusedExerciseId) {
+      const ex = EXERCISE_LIBRARY.find((e) => e.id === focusedExerciseId);
+      if (ex) {
+        return {
+          primary: ex.primaryMuscles,
+          secondary: ex.secondaryMuscles,
+          label: ex.name,
+        };
+      }
+    }
+    const primarySet = new Set<typeof ALL_MUSCLE_GROUPS[number]>();
+    const secondarySet = new Set<typeof ALL_MUSCLE_GROUPS[number]>();
+    for (const pe of session.exercises) {
+      const ex = EXERCISE_LIBRARY.find((e) => e.id === pe.exerciseId);
+      if (!ex) continue;
+      ex.primaryMuscles.forEach((m) => primarySet.add(m));
+      ex.secondaryMuscles.forEach((m) => secondarySet.add(m));
+    }
+    return {
+      primary: [...primarySet],
+      secondary: [...secondarySet].filter((m) => !primarySet.has(m)),
+      label: session.label,
+    };
+  }, [session, focusedExerciseId]);
+
+  const buildingMuscleCount = useMemo(
+    () => Object.values(plan.weeklySetsPerMuscle).filter((sets) => sets >= 4).length,
+    [plan.weeklySetsPerMuscle]
+  );
 
   // Build default Hevy set rows from 1RM-prescribed plan whenever session or plan changes
   useEffect(() => {
@@ -342,7 +377,7 @@ export const TrainingView: React.FC = () => {
         </button>
       </div>
 
-      {/* TAB 1: HEVY-INSPIRED ACTIVE WORKOUT LOGGER */}
+      {/* TAB 1: HEVY-INSPIRED ACTIVE WORKOUT LOGGER + GLOWING MUSCLE HUD */}
       {tab === 'WORKOUT' && session && (
         <div className="stack" style={{ gap: '0.95rem' }}>
           {/* Routine Picker Pills */}
@@ -352,12 +387,26 @@ export const TrainingView: React.FC = () => {
                 key={s.id}
                 type="button"
                 className={`btn btn-sm ${idx === selectedSessionIdx ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setSelectedSessionIdx(idx)}
+                onClick={() => {
+                  setSelectedSessionIdx(idx);
+                  setFocusedExerciseId(null);
+                }}
               >
                 {s.label}
               </button>
             ))}
           </div>
+
+          {/* Cyber-Anatomical Glowing Muscle Focus HUD */}
+          <MuscleAnatomyMap
+            primaryMuscles={hudMuscleFocus.primary}
+            secondaryMuscles={hudMuscleFocus.secondary}
+            weeklySetsPerMuscle={plan.weeklySetsPerMuscle}
+            focusTitle={hudMuscleFocus.label}
+            buildingCount={buildingMuscleCount}
+            soreCount={state.injuries.length}
+            onClearFocus={focusedExerciseId ? () => setFocusedExerciseId(null) : undefined}
+          />
 
           {/* Sticky Hevy Live Session Header */}
           <div className="hevy-session-bar">
@@ -407,33 +456,56 @@ export const TrainingView: React.FC = () => {
             let workingCounter = 0;
 
             return (
-              <article key={ex.id} className="card">
+              <article
+                key={ex.id}
+                className="card"
+                style={{
+                  borderColor:
+                    focusedExerciseId === ex.id ? '#22f39b' : 'var(--border)',
+                }}
+              >
                 <div className="row-between" style={{ marginBottom: '0.65rem', flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--brand)' }}>
                       {ex.name}
                     </div>
                     <div className="row-wrap" style={{ marginTop: '0.25rem' }}>
-                      <span className="badge">
-                        {ex.primaryMuscles[0].replace(/_/g, ' ')}
-                      </span>
+                      {ex.primaryMuscles.map((m) => (
+                        <span key={m} className="badge badge-success">
+                          {m.replace(/_/g, ' ')}
+                        </span>
+                      ))}
+                      {ex.secondaryMuscles.map((m) => (
+                        <span key={m} className="badge badge-accent">
+                          + {m.replace(/_/g, ' ')}
+                        </span>
+                      ))}
                       {pe.prescription.pct1RM && pe.prescription.oneRepMaxKg && (
                         <span className="badge badge-brand tabular">
                           {pe.prescription.pct1RM}% of {pe.prescription.oneRepMaxKg}kg 1RM
                         </span>
                       )}
-                      <span className="badge tabular">
-                        Rest {Math.round(pe.prescription.restSeconds[0] / 60)}m
-                      </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => setSwapTargetId(ex.id)}
-                  >
-                    <ArrowLeftRight size={14} aria-hidden="true" /> Swap
-                  </button>
+                  <div className="row" style={{ gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${focusedExerciseId === ex.id ? 'btn-success' : 'btn-ghost'}`}
+                      onClick={() => {
+                        setFocusedExerciseId(focusedExerciseId === ex.id ? null : ex.id);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      {focusedExerciseId === ex.id ? 'Focused' : 'Show Muscles'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setSwapTargetId(ex.id)}
+                    >
+                      <ArrowLeftRight size={14} aria-hidden="true" /> Swap
+                    </button>
+                  </div>
                 </div>
 
                 {/* Tabular Set Header */}

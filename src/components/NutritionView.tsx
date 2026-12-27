@@ -15,8 +15,14 @@ import {
 import { MealPhotoEstimatorAdapter, VerifiedFoodAdapter } from '../adapters/foodDataAdapter';
 import { NativeBridge } from '../adapters/nativeBridge';
 import { NutritionPlanner } from '../domain/nutrition';
+import {
+  analyzeBodyFatStorage,
+  categorizeDailyProteinsAndFats,
+} from '../domain/nutritionQuality';
+import { createSampleInBody770Report } from '../domain/reportEngine';
 import type { FoodItem, MealSlot, PhotoEstimate, Portion, PortionKind } from '../domain/types';
 import { useApp } from '../services/appStore';
+import { BodyFatStorageMap } from './BodyFatStorageMap';
 import { CircularRing, MacroTargetsCard, SmartwatchAutoStrip } from './EnergyRings';
 import { ModalDialog } from './ModalDialog';
 
@@ -31,6 +37,8 @@ export const NutritionView: React.FC = () => {
   const {
     state,
     todayIso,
+    latestWeightKg,
+    bfpEstimate,
     todayLogs,
     todayTotals,
     dedupedWearables,
@@ -40,8 +48,19 @@ export const NutritionView: React.FC = () => {
     deleteFoodLog,
     copyYesterdayLogs,
     addCustomFood,
+    addBodyCompReport,
     notify,
   } = useApp();
+
+  const qualityBreakdown = categorizeDailyProteinsAndFats(todayLogs);
+  const latestScan = state.bodyCompReports[state.bodyCompReports.length - 1];
+  const fatStorage = analyzeBodyFatStorage({
+    latestReport: latestScan,
+    fallbackWeightKg: latestWeightKg,
+    fallbackBfPct: bfpEstimate.pct,
+    sex: state.profile.sex,
+    todayIso,
+  });
 
   const safer = state.profile.saferModeEnabled;
   const targets = state.targets;
@@ -278,6 +297,103 @@ export const NutritionView: React.FC = () => {
           />
         </section>
       </div>
+
+      {/* Categorized Protein Quality & Fat Quality Breakdown */}
+      <div className="grid-2">
+        <section className="card stack">
+          <div className="row-between">
+            <div>
+              <h2 className="card-title">Protein Sources Breakdown</h2>
+              <p className="card-subtitle">Complete vs. plant protein quality today</p>
+            </div>
+            <span className="badge badge-success tabular">
+              {qualityBreakdown.proteins.totalProteinG}g total
+            </span>
+          </div>
+
+          <div className="stacked-bar" aria-label="Protein categories bar">
+            {qualityBreakdown.proteins.items.map((item) => (
+              <div
+                key={item.key}
+                className="stacked-seg"
+                style={{ width: `${item.pct}%`, background: item.color }}
+                title={`${item.label}: ${item.grams}g (${item.pct}%)`}
+              />
+            ))}
+          </div>
+
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            {qualityBreakdown.proteins.items.map((item) => (
+              <div key={item.key} className="row-between" style={{ fontSize: '0.84rem' }}>
+                <div>
+                  <div className="row" style={{ gap: '0.4rem' }}>
+                    <span className="legend-dot" style={{ background: item.color }} />
+                    <strong>{item.label}</strong>
+                  </div>
+                  <div className="card-subtitle" style={{ fontSize: '0.75rem', marginLeft: '0.9rem' }}>
+                    {item.examples}
+                  </div>
+                </div>
+                <span className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {item.grams}g ({item.pct}%)
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="card stack">
+          <div className="row-between">
+            <div>
+              <h2 className="card-title">Dietary Fat Quality Breakdown</h2>
+              <p className="card-subtitle">Heart-healthy unsaturated, Omega-3 &amp; saturated fats</p>
+            </div>
+            <span className="badge badge-warm tabular">
+              Sat: {qualityBreakdown.fats.saturatedPctOfTotalKcal}% kcal
+            </span>
+          </div>
+
+          <div className="stacked-bar" aria-label="Fat categories bar">
+            {qualityBreakdown.fats.items.map((item) => (
+              <div
+                key={item.key}
+                className="stacked-seg"
+                style={{ width: `${item.pct}%`, background: item.color }}
+                title={`${item.label}: ${item.grams}g (${item.pct}%)`}
+              />
+            ))}
+          </div>
+
+          <div className="stack" style={{ gap: '0.5rem' }}>
+            {qualityBreakdown.fats.items.map((item) => (
+              <div key={item.key} className="row-between" style={{ fontSize: '0.84rem' }}>
+                <div>
+                  <div className="row" style={{ gap: '0.4rem' }}>
+                    <span className="legend-dot" style={{ background: item.color }} />
+                    <strong>{item.label}</strong>
+                  </div>
+                  <div className="card-subtitle" style={{ fontSize: '0.75rem', marginLeft: '0.9rem' }}>
+                    {item.note}
+                  </div>
+                </div>
+                <span className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {item.grams}g ({item.pct}%)
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Where Fat Is Currently Stored in Your Body (Based on InBody 770 Scan) */}
+      <BodyFatStorageMap
+        analysis={fatStorage}
+        hasUploadedScan={Boolean(latestScan)}
+        onLoadSampleInBody={() => {
+          addBodyCompReport(createSampleInBody770Report());
+          notify('Loaded InBody 770 scan into your Body Fat Storage Map!');
+        }}
+      />
 
       {/* Cronometer-Style Grouped Meal Diary */}
       <div className="stack" style={{ gap: '0.85rem' }}>

@@ -915,3 +915,228 @@ dialog.app-dialog::backdrop {
   border: 0;
   white-space: nowrap;
 }
+
+/* Cyber-Anatomical Dark HUD (Inspired by glowing Muscle / Fat Telemetry UI) */
+.cyber-hud-card {
+  position: relative;
+  border-radius: var(--radius-lg);
+  padding: 1.15rem 1.1rem 1rem;
+  color: #f8fafc;
+  background-color: #060b14;
+  background-image:
+    radial-gradient(circle at 50% 42%, rgba(34, 243, 155, 0.11), transparent 56%),
+    linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow: 0 16px 36px rgba(2, 6, 23, 0.45);
+  overflow: hidden;
+}
+
+.cyber-hud-card.fat-hud {
+  background-image:
+    radial-gradient(circle at 50% 45%, rgba(245, 158, 11, 0.12), transparent 56%),
+    linear-gradient(rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.cyber-hud-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.cyber-hud-title {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+}
+
+.cyber-hud-sub {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-top: 0.2rem;
+}
+
+.cyber-green {
+  color: #22f39b;
+}
+
+.cyber-amber {
+  color: #fbbf24;
+}
+
+.cyber-mini-label {
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.cyber-stat-num {
+  font-size: 1.35rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.cyber-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(34, 243, 155, 0.14);
+  color: #22f39b;
+  border: 1px solid rgba(34, 243, 155, 0.32);
+}
+
+.cyber-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 30px;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.75);
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cyber-toggle-btn.active {
+  background: rgba(34, 243, 155, 0.18);
+  border-color: #22f39b;
+  color: #22f39b;
+}
+
+.cyber-stage {
+  position: relative;
+  padding: 0.6rem 0.4rem;
+  margin: 0.25rem 0 0.65rem;
+}
+
+.reticle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: rgba(148, 163, 184, 0.4);
+  border-style: solid;
+  pointer-events: none;
+}
+
+.reticle.tl {
+  top: 0;
+  left: 0;
+  border-width: 1.5px 0 0 1.5px;
+}
+
+.reticle.tr {
+  top: 0;
+  right: 0;
+  border-width: 1.5px 1.5px 0 0;
+}
+
+.reticle.bl {
+  bottom: 0;
+  left: 0;
+  border-width: 0 0 1.5px 1.5px;
+}
+
+.reticle.br {
+  bottom: 0;
+  right: 0;
+  border-width: 0 1.5px 1.5px 0;
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.cyber-rings-scroller {
+  display: flex;
+  gap: 0.65rem;
+  overflow-x: auto;
+  padding: 0.35rem 0.1rem 0.15rem;
+  scrollbar-width: none;
+}
+
+.cyber-rings-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.cyber-ring-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  padding: 0.35rem 0.4rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  min-width: 64px;
+  color: inherit;
+}
+
+.cyber-ring-item.selected {
+  background: rgba(34, 243, 155, 0.1);
+  border-color: rgba(34, 243, 155, 0.4);
+}
+
+.cyber-mini-ring {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+}
+
+.cyber-mini-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.cyber-ring-pct {
+  position: absolute;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.cyber-ring-label {
+  font-size: 0.72rem;
+  color: #cbd5e1;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Segmented stacked quality bar (Protein & Fat categorization) */
+.stacked-bar {
+  display: flex;
+  height: 11px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  gap: 2px;
+}
+
+.stacked-seg {
+  height: 100%;
+  transition: width 0.3s ease;
+}
