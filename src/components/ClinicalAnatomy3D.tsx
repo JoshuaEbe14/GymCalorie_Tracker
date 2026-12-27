@@ -27,7 +27,20 @@ interface ClinicalAnatomy3DProps {
   onSelectStructure?: (info: { clinicalName: string; muscleGroup: MuscleGroup | null }) => void;
 }
 
-// Shared module-level GLTF cache so switching tabs or Workout <-> Diary is instantaneous
+// Shared singleton GLTF/Draco loader & cache so switching tabs or Workout <-> Diary is fast & mobile-friendly
+let sharedLoader: GLTFLoader | null = null;
+function getSharedGltfLoader(): GLTFLoader {
+  if (sharedLoader) return sharedLoader;
+  const loader = new GLTFLoader();
+  const draco = new DRACOLoader();
+  draco.setDecoderPath('/draco/');
+  draco.setWorkerLimit(2);
+  draco.preload();
+  loader.setDRACOLoader(draco);
+  sharedLoader = loader;
+  return loader;
+}
+
 const glbCache = new Map<string, Promise<THREE.Group>>();
 
 function loadCachedGlb(url: string): Promise<THREE.Group> {
@@ -35,17 +48,16 @@ function loadCachedGlb(url: string): Promise<THREE.Group> {
   if (existing) {
     return existing.then((g) => g.clone(true));
   }
-  const loader = new GLTFLoader();
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('/draco/');
-  loader.setDRACOLoader(draco);
-
+  const loader = getSharedGltfLoader();
   const p = new Promise<THREE.Group>((resolve, reject) => {
     loader.load(
       url,
       (gltf) => resolve(gltf.scene),
       undefined,
-      (err) => reject(err)
+      (err) => {
+        glbCache.delete(url);
+        reject(err);
+      }
     );
   });
   glbCache.set(url, p);
@@ -355,7 +367,8 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         applyCameraPreset(initialPreset);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((err) => {
+        console.error('ClinicalAnatomy3D load error:', err);
         if (!disposed) {
           setErrorMsg('Could not load 3D medical anatomy model.');
           setLoading(false);
