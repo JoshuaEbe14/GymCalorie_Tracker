@@ -3,6 +3,12 @@ import {
   evaluateNewAchievements,
   pickRandomWeightEquivalent,
 } from '../achievements';
+import {
+  classifyVisceralMesh,
+  formatClinicalAnatomyLabel,
+  isObstructiveConnectiveMesh,
+  mapAnatomyNameToMuscleGroup,
+} from '../anatomyMapper';
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
@@ -652,5 +658,19 @@ describe('Protein/Fat Quality Categorization & InBody 770 Fat-Storage Map', () =
     expect(map.totalFatMassKg).toBe(9.5);
     expect(map.regions).toHaveLength(4);
     expect(map.regions.find((r) => r.id === 'VISCERAL')?.kg).toBeLessThan(1.5);
+  });
+});
+
+describe('Clinical 3D Z-Anatomy Mesh Mapper', () => {
+  it('maps real Z-Anatomy clinical muscle names to fitness muscle groups and hides fascia', () => {
+    expect(mapAnatomyNameToMuscleGroup('(Abdominal part of pectoralis major muscle).l')).toBe('CHEST');
+    expect(mapAnatomyNameToMuscleGroup('Latissimus dorsi muscle.r')).toBe('BACK');
+    expect(mapAnatomyNameToMuscleGroup('Rectus femoris muscle.l')).toBe('QUADS');
+    expect(mapAnatomyNameToMuscleGroup('Acromial part of deltoid muscle.r')).toBe('SIDE_DELTS');
+    expect(isObstructiveConnectiveMesh('Pectoral fascia.l')).toBe(true);
+    expect(mapAnatomyNameToMuscleGroup('Pectoral fascia.l')).toBeNull();
+    expect(classifyVisceralMesh('Greater omentum')).toBe('OMENTUM_VISCERAL_FAT');
+    expect(classifyVisceralMesh('Liver')).toBe('ABDOMINAL_ORGAN');
+    expect(formatClinicalAnatomyLabel('Rectus abdominis muscle.l')).toBe('Rectus Abdominis Muscle (Left)');
   });
 });
