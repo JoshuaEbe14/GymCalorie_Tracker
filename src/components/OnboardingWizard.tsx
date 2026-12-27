@@ -466,7 +466,7 @@ export const OnboardingWizard: React.FC = () => {
                 </div>
                 <p className="card-subtitle" style={{ marginTop: '0.25rem' }}>
                   We screen active joint pain so your workout plan automatically avoids aggravating
-                  movements and enforces clinical safety floors (MH-3, JT-12).
+                  movements and enforces safety floors (MH-3, JT-12).
                 </p>
               </div>
 

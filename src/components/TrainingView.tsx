@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Calculator,
+  CalendarClock,
   Check,
+  Disc3,
   Dumbbell,
+  Plane,
   Plus,
   Settings2,
   Shuffle,
+  SkipForward,
   Timer,
   Trash2,
   Trophy,
@@ -31,6 +35,7 @@ import type {
   PainQuality,
   TrainingMode,
 } from '../domain/types';
+import { calculateBarbellPlates } from '../domain/utilities';
 import { useApp } from '../services/appStore';
 import { ModalDialog } from './ModalDialog';
 import { MuscleAnatomyMap } from './MuscleAnatomyMap';
@@ -83,6 +88,9 @@ export const TrainingView: React.FC = () => {
     saveCompletedWorkout,
     setOneRepMax,
     setTrainingGoalPreset,
+    toggleTravelMode,
+    shiftWorkoutSchedule,
+    skipWorkoutSession,
     openWhyDrawer,
   } = useApp();
 
@@ -105,6 +113,8 @@ export const TrainingView: React.FC = () => {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [celebration, setCelebration] = useState<CelebrationPayload | null>(null);
   const [lifetimeShuffleSeed, setLifetimeShuffleSeed] = useState(0);
+  const [plateTargetKg, setPlateTargetKg] = useState<number | null>(null);
+  const [plateBarKg, setPlateBarKg] = useState(20);
 
   // 1RM Estimator Calculator state
   const [calcExerciseId, setCalcExerciseId] = useState('ex-barbell-bench');
@@ -156,6 +166,23 @@ export const TrainingView: React.FC = () => {
     () => Object.values(plan.weeklySetsPerMuscle).filter((sets) => sets >= 4).length,
     [plan.weeklySetsPerMuscle]
   );
+
+  // Previous-lift lookup from completed workouts (shows last logged top working set per exercise)
+  const previousLiftByExercise = useMemo(() => {
+    const map: Record<string, { weightKg: number; reps: number; e1rm: number; date: string }> = {};
+    for (const wk of state.completedWorkouts) {
+      for (const s of wk.sets) {
+        if (s.setType !== 'WORKING' || map[s.exerciseId]) continue;
+        map[s.exerciseId] = {
+          weightKg: s.weightKg,
+          reps: s.reps,
+          e1rm: estimateOneRepMax(s.weightKg, s.reps),
+          date: wk.date,
+        };
+      }
+    }
+    return map;
+  }, [state.completedWorkouts]);
 
   // Build default Hevy set rows from 1RM-prescribed plan whenever session or plan changes
   useEffect(() => {
@@ -380,21 +407,54 @@ export const TrainingView: React.FC = () => {
       {/* TAB 1: HEVY-INSPIRED ACTIVE WORKOUT LOGGER + GLOWING MUSCLE HUD */}
       {tab === 'WORKOUT' && session && (
         <div className="stack" style={{ gap: '0.95rem' }}>
-          {/* Routine Picker Pills */}
-          <div className="row-wrap">
-            {plan.sessions.map((s, idx) => (
+          {/* Routine Picker Pills + Flexible Scheduling Controls */}
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div className="row-wrap">
+              {plan.sessions.map((s, idx) => {
+                const isSkipped = state.skippedSessionIds.includes(s.id);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`btn btn-sm ${idx === selectedSessionIdx ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => {
+                      setSelectedSessionIdx(idx);
+                      setFocusedExerciseId(null);
+                    }}
+                  >
+                    {s.label}
+                    {isSkipped ? ' (Skipped)' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="row-wrap" style={{ gap: '0.35rem' }}>
               <button
-                key={s.id}
                 type="button"
-                className={`btn btn-sm ${idx === selectedSessionIdx ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => {
-                  setSelectedSessionIdx(idx);
-                  setFocusedExerciseId(null);
-                }}
+                className={`btn btn-sm ${state.travelModeEnabled ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => toggleTravelMode()}
+                title="Switch between Travel / Home Gym and main gym without breaking your split"
               >
-                {s.label}
+                <Plane size={13} aria-hidden="true" /> {state.travelModeEnabled ? 'Travel Mode: ON' : 'Travel Mode'}
               </button>
-            ))}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => shiftWorkoutSchedule(1)}
+                title="Missed a day? Shift your workout schedule forward by 1 day"
+              >
+                <CalendarClock size={13} aria-hidden="true" /> Shift +1d
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => skipWorkoutSession(session.id)}
+                title="Skip this session cleanly without penalty"
+              >
+                <SkipForward size={13} aria-hidden="true" /> Skip
+              </button>
+            </div>
           </div>
 
           {/* Cyber-Anatomical Glowing Muscle Focus HUD */}
@@ -454,6 +514,12 @@ export const TrainingView: React.FC = () => {
             if (!ex) return null;
             const rows = sessionRows[ex.id] ?? [];
             let workingCounter = 0;
+            const prevLift = previousLiftByExercise[ex.id];
+            const bestDoneE1rm = rows
+              .filter((r) => r.done && r.setType === 'WORKING')
+              .reduce((max, r) => Math.max(max, estimateOneRepMax(r.weightKg, r.reps)), 0);
+            const baseline1rm = pe.prescription.oneRepMaxKg ?? prevLift?.e1rm ?? 0;
+            const isLivePr = bestDoneE1rm > 0 && baseline1rm > 0 && bestDoneE1rm > baseline1rm;
 
             return (
               <article
@@ -466,8 +532,15 @@ export const TrainingView: React.FC = () => {
               >
                 <div className="row-between" style={{ marginBottom: '0.65rem', flexWrap: 'wrap' }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--brand)' }}>
-                      {ex.name}
+                    <div className="row-wrap" style={{ gap: '0.4rem' }}>
+                      <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--brand)' }}>
+                        {ex.name}
+                      </div>
+                      {isLivePr && (
+                        <span className="badge badge-warm tabular">
+                          🏆 New e1RM PR: {bestDoneE1rm}kg
+                        </span>
+                      )}
                     </div>
                     <div className="row-wrap" style={{ marginTop: '0.25rem' }}>
                       {ex.primaryMuscles.map((m) => (
@@ -485,9 +558,30 @@ export const TrainingView: React.FC = () => {
                           {pe.prescription.pct1RM}% of {pe.prescription.oneRepMaxKg}kg 1RM
                         </span>
                       )}
+                      {prevLift ? (
+                        <span className="badge tabular">
+                          Prev: {prevLift.weightKg}kg × {prevLift.reps}
+                        </span>
+                      ) : (
+                        pe.prescription.targetWeightKg && (
+                          <span className="badge tabular">
+                            Baseline: {pe.prescription.targetWeightKg}kg × {pe.prescription.repRange[0]}
+                          </span>
+                        )
+                      )}
                     </div>
                   </div>
-                  <div className="row" style={{ gap: '0.35rem' }}>
+                  <div className="row-wrap" style={{ gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() =>
+                        setPlateTargetKg(rows[0]?.weightKg ?? pe.prescription.targetWeightKg ?? 60)
+                      }
+                      title="Calculate Olympic barbell plates per side"
+                    >
+                      <Disc3 size={14} aria-hidden="true" /> Plates
+                    </button>
                     <button
                       type="button"
                       className={`btn btn-sm ${focusedExerciseId === ex.id ? 'btn-success' : 'btn-ghost'}`}
@@ -1157,6 +1251,84 @@ export const TrainingView: React.FC = () => {
             Save Workout
           </button>
         </form>
+      </ModalDialog>
+
+      {/* 1-Tap Olympic Barbell Plate Calculator Modal */}
+      <ModalDialog
+        open={plateTargetKg !== null}
+        onClose={() => setPlateTargetKg(null)}
+        title="Barbell Plate Calculator"
+      >
+        {plateTargetKg !== null && (() => {
+          const calc = calculateBarbellPlates(plateTargetKg, plateBarKg);
+          const plateColor = (w: number) =>
+            w >= 25
+              ? '#ef4444'
+              : w >= 20
+                ? '#2563eb'
+                : w >= 15
+                  ? '#eab308'
+                  : w >= 10
+                    ? '#16a34a'
+                    : '#64748b';
+          return (
+            <div className="stack">
+              <div className="grid-2">
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="plate-target">Target Weight (kg)</label>
+                  <input
+                    id="plate-target"
+                    type="number"
+                    step="2.5"
+                    min={plateBarKg}
+                    value={plateTargetKg}
+                    onChange={(e) => setPlateTargetKg(Number(e.target.value))}
+                  />
+                </div>
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="plate-bar">Barbell Weight</label>
+                  <select
+                    id="plate-bar"
+                    value={plateBarKg}
+                    onChange={(e) => setPlateBarKg(Number(e.target.value))}
+                  >
+                    <option value={20}>Standard Olympic (20 kg)</option>
+                    <option value={15}>Women’s / Technique (15 kg)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="notice-box tabular">
+                <strong>Load on EACH side:</strong> {calc.summary} (Total:{' '}
+                <strong>{calc.achievableWeightKg} kg</strong>)
+              </div>
+
+              <div className="row-wrap" style={{ justifyContent: 'center', padding: '0.6rem 0', gap: '0.45rem' }}>
+                <span className="badge">Bar {plateBarKg}kg</span>
+                {calc.perSidePlatesKg.length === 0 ? (
+                  <span className="card-subtitle">No plates needed</span>
+                ) : (
+                  calc.perSidePlatesKg.map((p, idx) => (
+                    <span
+                      key={`${p}-${idx}`}
+                      className="tabular"
+                      style={{
+                        padding: '0.45rem 0.65rem',
+                        borderRadius: 10,
+                        background: plateColor(p),
+                        color: '#ffffff',
+                        fontWeight: 800,
+                        fontSize: '0.84rem',
+                      }}
+                    >
+                      {p} kg
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </ModalDialog>
 
       {/* Cute Hevy-Style Post-Workout Weight Equivalent Celebration Modal */}

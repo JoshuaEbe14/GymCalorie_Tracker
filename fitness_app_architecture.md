@@ -376,7 +376,21 @@ All tools are strictly scoped to the authenticated `userId`, return minimal payl
 | `suggest_meals_for_remaining(mealSlot?)` | `NutritionPlanner.suggestMeals` | Returns inclusive meal ideas matching today's remaining macros and `DietaryProfile` (habit-based ideas if `SaferMode` is active). | 
 | `get_recovery_and_sport_impact(days = 7)` | `WearableSyncService` + `ActivityService` | Returns computed `RecoveryState` (`GREEN/YELLOW/RED`), sleep average, and any upcoming sport/leg-day interference adjustments. | 
 | `search_food_for_log(query)` | `FoodLoggingService.searchFood` | Searches verified food entries so the model can prepare a structured meal-log confirmation card. | 
-| `propose_action(actionType, payload)` | Domain validator (`TrainingPlanService`, `FoodLoggingService`, `NutritionPlanner`) | Validates a requested mutation (`SWAP_EXERCISE`, `LOG_FOOD`, `START_DIET_BREAK`, `UPDATE_INJURY`) and returns an `ActionCard`. Tapping Confirm calls the standard REST API directly, never the LLM. | 
+| `propose_action(actionType, payload)` | Domain validator (`TrainingPlanService`, `FoodLoggingService`, `NutritionPlanner`) | Validates a requested mutation (`SWAP_EXERCISE`, `LOG_FOOD`, `ADJUST_TARGETS`, `SHIFT_OR_SKIP_WORKOUT`, `SWITCH_GYM_TRAVEL`, `UPDATE_NOTIFICATIONS`, `START_DIET_BREAK`, `SAVE_MEMORY`) through `SafetyGuard` and returns a Before/After `ActionCard`. Tapping Confirm calls the standard domain service directly, never the LLM, and records an undo snapshot. | 
+
+### 5.2.1 AI Coach Change-Proposal Flow, Guardrails & Undo History
+
+Every coach-initiated or user-requested mutation follows a four-step trust loop: **Propose → Validate → Confirm → Undoable History**.
+
+1. **Structured Proposals Only:** The coach emits typed JSON proposals (`actionType`, `beforeSummary`, `afterSummary`, `ruleIds`, `payload`) rather than freeform text edits.
+2. **Domain & `SafetyGuard` Validation:** Before showing a card, the app passes the proposal through the exact same domain validators and `SafetyGuard` checks used by manual UI edits. Invalid or unsafe values are clamped or rejected at the boundary.
+3. **Before / After Confirmation Card:** Every card displays the exact **Before → After** diff, the `EvidenceRegistry` rule cited, and explicit `Confirm` / `Dismiss` buttons. Nothing mutates until the user taps Confirm.
+4. **One-Tap Undo History (`AppliedActionHistory`):** Every confirmed AI change stores a reversible snapshot so the user can tap **Undo** to revert targets, exercise swaps, meal logs, schedule shifts, or travel-mode switches in one tap.
+5. **Permission Matrix:**
+   * **Freely editable (with Confirm):** Meal logs, exercise swaps, workout schedule shifts/skips, gym profile / travel mode switches, notification settings.
+   * **Guardrailed (within `SafetyGuard`, with Confirm):** Calorie and protein targets, goal type, training split, weekly volume.
+   * **Never editable by AI:** Calorie or BF% hard floors, mandatory injury screening gate, medical/symptom/medication guidance (escalates to clinician template).
+6. **Proactive Coach Check-Ins & Cost Controls:** The coach can initiate structured check-ins (e.g., weekly adaptive trend adjustment or missed-session shift) and enforces a **per-user daily AI quota** (`dailyChatQuota`, `dailyPhotoQuota`) to bound inference costs.
 
 ### 5.3 `AICoachService` Class & Functions
 
@@ -417,6 +431,25 @@ All user data and long-term AI Coach memory are bound permanently to the user's 
 | `exportAccountArchiveToEmail(userId, format) -> ExportJobStatus` | Compiles a portable JSON or CSV export of logs, decisions, and saved memories and sends a secure download link to the user's verified email. |
 | `deleteAccountPermanently(userId, confirmationToken) -> DeletionReceipt` | Hard-deletes all user records, photos, wearable tokens, and AI memories across primary DB, backups queue, and object storage. |
 
+## 6.5 Module 7: Small-Group Effort Competition & Weekly Rankings (`SocialChallengeService`)
+
+Built **after** canonical accounts and cloud sync (Module 6), grounded in Zhang et al.'s randomized trial of 790 participants showing small (~6-person) competitive friend networks raise activity significantly whereas encouragement-only feeds do not.
+
+### 6.5.1 Strict Effort-Only Ranking Rules
+1. **Allowed Metrics (Effort & Consistency, Relative Scores Only):**
+   * `% of planned workouts completed` (allows a beginner doing 3/3 to beat a veteran doing 4/6)
+   * `Weekly consistency streak` (protected by Streak Freezes)
+   * `Days protein target hit`
+   * `Daily steps`
+   * `Personal records (PRs) beaten` (relative improvement on the user's own lifts, never raw max strength)
+2. **Prohibited Metrics (Never Ranked or Shared):** Weight lost, body fat %, calories eaten, or calorie deficit size — preventing competitive under-eating (MH-3).
+3. **Structure:**
+   * **Small invited friend groups** (~6 members, invite code/link — no global public leaderboard).
+   * **Weekly reset** every Monday so every member starts level each week.
+   * **Shared Team Goal** alongside individual ranking (e.g., *"Squad completes 20 workouts this week"*).
+   * **Opt-In, Private by Default & `SaferMode` Exclusion:** Separate explicit consent for sharing workout/step consistency with friends; anyone with `SaferMode` enabled is automatically excluded from all comparisons.
+   * **Low-Moderation Interactions:** Preset reaction chips (`Crushing it!`, `Nice PR!`, `Consistency!`) instead of free-text comments or user-uploaded photos.
+
 ## 7. APIs, Build Sequencing & Competitor Differentiation Summary
 
 ### 7.1 Recommended Build Order & Sequencing
@@ -453,4 +486,4 @@ All user data and long-term AI Coach memory are bound permanently to the user's 
 
 2. **Attribution & Legal Check:** Citing and deep-linking Jeff Nippard's public videos is standard attribution, while marketing the app as an endorsed "Jeff Nippard method" requires explicit permission or legal review. Spot-check transcript-summarized rules against the original videos before launch.
 
-3. **Launch Scope Decisions:** Confirm launch platform order (iOS/Android), launch region (for default BMI bands and regional food DB), and whether "BMI reports" strictly mean InBody/DEXA printouts.
+3. **Launch Scope & Wording Checks:** Confirm launch platform order (iOS/Android), launch region (for default BMI bands and regional food DB), and avoid medical-device terminology in user-facing UI (use **"Anatomy View"** and **"Safety Check"** instead of "Clinical"). Prioritize cloud sign-in/sync, live camera barcode scanning, native HealthKit/Health Connect, iOS build, fast repeat logging, and Hevy/Strong/MyFitnessPal CSV import, then run a 2-week pilot with 5–10 real users measuring meal-logging time and Day-7 retention.

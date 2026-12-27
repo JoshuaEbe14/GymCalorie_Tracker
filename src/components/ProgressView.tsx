@@ -4,6 +4,7 @@ import { BodyCompReportAnalyzer, BodyTypeClassifier } from '../domain/bodyMetric
 import { GoalService, NutritionPlanner } from '../domain/nutrition';
 import type { BodyCompReport, GoalType } from '../domain/types';
 import { useApp } from '../services/appStore';
+import { SocialChallengeCard } from './SocialChallengeCard';
 
 export const ProgressView: React.FC = () => {
   const {
@@ -243,6 +244,9 @@ export const ProgressView: React.FC = () => {
           </form>
         </section>
       </div>
+
+      {/* Opt-In 6-Person Weekly Effort Squad Challenge (Module 7) */}
+      <SocialChallengeCard />
 
       {/* InBody / DEXA Report Parser + Goal & BF% Target Editor */}
       <div className="grid-2">

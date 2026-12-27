@@ -584,13 +584,59 @@ export interface CoachMemoryEntry {
   updatedAt: string;
 }
 
+export type ProposedActionType =
+  | 'SWAP_EXERCISE'
+  | 'LOG_FOOD'
+  | 'ADJUST_TARGETS'
+  | 'SHIFT_WORKOUT'
+  | 'SWITCH_GYM_TRAVEL'
+  | 'UPDATE_NOTIFICATIONS'
+  | 'START_DIET_BREAK'
+  | 'SAVE_MEMORY';
+
 export interface ProposedActionCard {
   id: string;
-  actionType: 'SWAP_EXERCISE' | 'LOG_FOOD' | 'START_DIET_BREAK' | 'UPDATE_INJURY' | 'SAVE_MEMORY';
+  actionType: ProposedActionType;
+  guardrailTier: 'FREE_CONFIRM' | 'GUARDRAILED_CONFIRM';
   title: string;
   description: string;
+  beforeSummary: string;
+  afterSummary: string;
+  ruleIds: string[];
   payload: Record<string, unknown>;
-  status: 'PENDING' | 'CONFIRMED' | 'DISMISSED';
+  status: 'PENDING' | 'CONFIRMED' | 'DISMISSED' | 'UNDONE';
+  validatedBySafetyGuard: boolean;
+  validationNote?: string;
+}
+
+export interface AppliedActionHistoryEntry {
+  historyId: string;
+  actionId: string;
+  actionType: ProposedActionType;
+  title: string;
+  beforeSummary: string;
+  afterSummary: string;
+  ruleIds: string[];
+  appliedAt: string;
+  undoneAt?: string;
+  undoSnapshot: Record<string, unknown>;
+}
+
+export interface AIQuotaState {
+  date: string; // YYYY-MM-DD
+  chatCallsUsed: number;
+  chatCallsLimit: number;
+  photoCallsUsed: number;
+  photoCallsLimit: number;
+}
+
+export interface SavedMealTemplate {
+  id: string;
+  name: string;
+  mealSlot: MealSlot;
+  items: Array<{ foodItemId: string; foodName: string; grams: number; kcal: number; proteinG: number; fatG: number; carbG: number; fiberG: number }>;
+  totalKcal: number;
+  totalProteinG: number;
 }
 
 export interface AIConversationTurn {

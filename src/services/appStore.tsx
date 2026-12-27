@@ -13,10 +13,18 @@ import { EvidenceRegistry } from '../domain/evidenceRegistry';
 import { NutritionPlanner } from '../domain/nutrition';
 import { mapGoalToPreset, type TrainingGoalPreset } from '../domain/oneRepMax';
 import { computeAgeYears, SafetyGuard } from '../domain/safetyGuard';
+import {
+  createStarterSquad,
+  type EffortMetricKey,
+  type WeeklySquadState,
+} from '../domain/socialChallenge';
 import { TrainingPlanService, WorkoutReviewAnalyzer } from '../domain/training';
+import { parseExternalImportCsv } from '../domain/utilities';
 import type {
   Activity,
   AIConversationTurn,
+  AIQuotaState,
+  AppliedActionHistoryEntry,
   AuthIdentity,
   BFPEstimate,
   BodyCompReport,
@@ -35,7 +43,6 @@ import type {
   Goal,
   GymProfile,
   InjuryRecord,
-  LoggedSet,
   MealSlot,
   MemoryCategory,
   NutritionTargets,
@@ -43,6 +50,7 @@ import type {
   ProposedActionCard,
   RecoveryReadiness,
   ReportPlanSuggestion,
+  SavedMealTemplate,
   TrainingHistory,
   TrainingMode,
   TrainingPlan,
@@ -73,9 +81,12 @@ export interface PersistedAppState {
   dietaryProfile: DietaryProfile;
   foodLogs: FoodLogEntry[];
   customFoods: FoodItem[];
+  savedMeals: SavedMealTemplate[];
   activities: Activity[];
   injuries: InjuryRecord[];
   gyms: GymProfile[];
+  travelModeEnabled: boolean;
+  skippedSessionIds: string[];
   trainingHistory: TrainingHistory;
   trainingPlan: TrainingPlan;
   oneRepMaxes: Record<string, number>;
@@ -89,6 +100,10 @@ export interface PersistedAppState {
   authIdentities: AuthIdentity[];
   coachMemories: CoachMemoryEntry[];
   coachTurns: AIConversationTurn[];
+  appliedCoachActions: AppliedActionHistoryEntry[];
+  dismissedProactiveIds: string[];
+  aiQuota: AIQuotaState;
+  socialSquad: WeeklySquadState;
   themeOverride: 'system' | 'light' | 'dark';
   syncServerUrl: string;
   lastSyncedAt?: string;
@@ -520,9 +535,35 @@ function buildStarterState(): PersistedAppState {
     },
     foodLogs: starterLogs,
     customFoods: [],
+    savedMeals: [
+      {
+        id: 'sm-breakfast-bowl',
+        name: 'Go-To Protein Yogurt & Oats',
+        mealSlot: 'BREAKFAST',
+        items: [
+          { foodItemId: 'fdc-greek-yogurt-0', foodName: 'Greek Yogurt, Plain Nonfat (0%)', grams: 250, kcal: 148, proteinG: 25.5, fatG: 1.0, carbG: 9.0, fiberG: 0 },
+          { foodItemId: 'fdc-rolled-oats', foodName: 'Rolled Oats (Dry)', grams: 60, kcal: 227, proteinG: 7.9, fatG: 3.9, carbG: 40.6, fiberG: 6.1 },
+        ],
+        totalKcal: 375,
+        totalProteinG: 33.4,
+      },
+      {
+        id: 'sm-chicken-rice',
+        name: 'Chicken, Rice & Broccoli Bowl',
+        mealSlot: 'LUNCH',
+        items: [
+          { foodItemId: 'fdc-chicken-breast', foodName: 'Chicken Breast, Boneless Skinless (Cooked)', grams: 180, kcal: 297, proteinG: 55.8, fatG: 6.5, carbG: 0, fiberG: 0 },
+          { foodItemId: 'fdc-jasmine-rice-cooked', foodName: 'Jasmine / White Rice (Cooked)', grams: 220, kcal: 286, proteinG: 5.9, fatG: 0.7, carbG: 62.0, fiberG: 0.9 },
+        ],
+        totalKcal: 583,
+        totalProteinG: 61.7,
+      },
+    ],
     activities,
     injuries: [],
     gyms,
+    travelModeEnabled: false,
+    skippedSessionIds: [],
     trainingHistory,
     trainingPlan,
     oneRepMaxes,
@@ -578,6 +619,16 @@ function buildStarterState(): PersistedAppState {
     ],
     coachMemories: starterMemories,
     coachTurns: [],
+    appliedCoachActions: [],
+    dismissedProactiveIds: [],
+    aiQuota: {
+      date: today,
+      chatCallsUsed: 0,
+      chatCallsLimit: 30,
+      photoCallsUsed: 0,
+      photoCallsLimit: 15,
+    },
+    socialSquad: createStarterSquad(profile.displayName, profile.gamificationSettings.currentStreakDays, 2),
     themeOverride: 'system',
     syncServerUrl: 'http://localhost:8787',
   };
@@ -665,9 +716,21 @@ export interface AppContextValue {
   updateSmartwatchSettings: (patch: Partial<SmartwatchConnection>) => void;
   autoSyncSmartwatchNow: (providerOverride?: WearableSample['provider']) => void;
   syncWearableDemo: (provider: WearableSample['provider'], sleepHours: number, steps: number, activeKcal: number, hrvMs: number) => void;
-  askCoach: (query: string) => AIConversationTurn;
-  confirmCoachAction: (turnId: string, action: ProposedActionCard) => void;
-  dismissCoachAction: (turnId: string) => void;
+  askCoach: (query: string) => AIConversationTurn | null;
+  proactiveCheckIns: ProposedActionCard[];
+  confirmCoachAction: (turnId: string | null, action: ProposedActionCard) => void;
+  dismissCoachAction: (turnId: string | null, actionId?: string) => void;
+  undoCoachAction: (historyId: string) => void;
+  consumePhotoQuota: () => boolean;
+  logSavedMeal: (templateId: string, mealSlotOverride?: MealSlot) => void;
+  saveMealAsTemplate: (name: string, mealSlot: MealSlot) => void;
+  toggleTravelMode: (enable?: boolean) => void;
+  shiftWorkoutSchedule: (days?: number) => void;
+  skipWorkoutSession: (sessionId: string) => void;
+  importExternalCsv: (csvText: string) => { format: string; rowsImported: number };
+  updateSocialSquad: (patch: Partial<WeeklySquadState>) => void;
+  setSquadMetric: (metric: EffortMetricKey) => void;
+  sendSquadReaction: (memberId: string, reaction: string) => void;
   addCoachMemory: (category: MemoryCategory, factText: string) => void;
   updateCoachMemory: (memoryId: string, factText: string) => void;
   deleteCoachMemory: (memoryId: string) => void;
@@ -714,6 +777,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           smartwatch: saved.smartwatch ?? starter.smartwatch,
           reportSuggestions: saved.reportSuggestions ?? [],
           unlockedAchievements: saved.unlockedAchievements ?? starter.unlockedAchievements,
+          savedMeals: saved.savedMeals ?? starter.savedMeals,
+          travelModeEnabled: saved.travelModeEnabled ?? false,
+          skippedSessionIds: saved.skippedSessionIds ?? [],
+          appliedCoachActions: saved.appliedCoachActions ?? [],
+          dismissedProactiveIds: saved.dismissedProactiveIds ?? [],
+          aiQuota:
+            saved.aiQuota && saved.aiQuota.date === todayIso
+              ? saved.aiQuota
+              : starter.aiQuota,
+          socialSquad: saved.socialSquad ?? starter.socialSquad,
         });
       }
       if (active) setLoaded(true);
@@ -1837,52 +1910,220 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [notify, todayIso]
   );
 
-  const askCoach = useCallback(
-    (query: string): AIConversationTurn => {
-      const ctx: CoachDomainContext = {
-        profile: state.profile,
-        targets: state.targets,
-        todayLogs,
-        decisionRecords: state.decisionRecords,
-        dietaryProfile: state.dietaryProfile,
-        injuries: state.injuries,
-        availableEquipment: activeGym.equipment.map((e) => e.type),
-        plan: state.trainingPlan,
-        activities: state.activities,
-        recovery,
-        foodCatalog: allFoods,
-        memories: state.coachMemories,
-      };
-      const draft = AICoachService.buildLocalGroundedTurn(ctx, query);
-      const turn = AICoachService.createTurnRecord(ctx, query, draft);
-      setState((prev) => ({
-        ...prev,
-        coachTurns: [...prev.coachTurns, turn],
-      }));
-      return turn;
-    },
+  const coachDomainContext = useMemo<CoachDomainContext>(
+    () => ({
+      profile: state.profile,
+      targets: state.targets,
+      todayLogs,
+      decisionRecords: state.decisionRecords,
+      dietaryProfile: state.dietaryProfile,
+      injuries: state.injuries,
+      availableEquipment: activeGym.equipment.map((e) => e.type),
+      plan: state.trainingPlan,
+      activities: state.activities,
+      recovery,
+      foodCatalog: allFoods,
+      memories: state.coachMemories,
+    }),
     [state.profile, state.targets, state.decisionRecords, state.dietaryProfile, state.injuries, state.trainingPlan, state.activities, state.coachMemories, todayLogs, activeGym.equipment, recovery, allFoods]
   );
 
+  const proactiveCheckIns = useMemo(() => {
+    const dismissed = new Set(state.dismissedProactiveIds);
+    return AICoachService.buildProactiveCheckIns(coachDomainContext).filter(
+      (p) => !dismissed.has(p.id)
+    );
+  }, [coachDomainContext, state.dismissedProactiveIds]);
+
+  const askCoach = useCallback(
+    (query: string): AIConversationTurn | null => {
+      const currentQuota =
+        state.aiQuota.date === todayIso
+          ? state.aiQuota
+          : { date: todayIso, chatCallsUsed: 0, chatCallsLimit: 30, photoCallsUsed: 0, photoCallsLimit: 15 };
+      if (currentQuota.chatCallsUsed >= currentQuota.chatCallsLimit) {
+        notify(`Daily AI Coach limit reached (${currentQuota.chatCallsLimit}/${currentQuota.chatCallsLimit}). Resets tomorrow to keep AI costs bounded.`);
+        return null;
+      }
+
+      const draft = AICoachService.buildLocalGroundedTurn(coachDomainContext, query);
+      const turn = AICoachService.createTurnRecord(coachDomainContext, query, draft);
+      setState((prev) => ({
+        ...prev,
+        coachTurns: [...prev.coachTurns, turn],
+        aiQuota: {
+          ...currentQuota,
+          chatCallsUsed: currentQuota.chatCallsUsed + 1,
+        },
+      }));
+      return turn;
+    },
+    [coachDomainContext, notify, state.aiQuota, todayIso]
+  );
+
+  const consumePhotoQuota = useCallback((): boolean => {
+    const currentQuota =
+      state.aiQuota.date === todayIso
+        ? state.aiQuota
+        : { date: todayIso, chatCallsUsed: 0, chatCallsLimit: 30, photoCallsUsed: 0, photoCallsLimit: 15 };
+    if (currentQuota.photoCallsUsed >= currentQuota.photoCallsLimit) {
+      notify(`Daily AI Photo limit reached (${currentQuota.photoCallsLimit}/${currentQuota.photoCallsLimit}). Use Search or Free Barcode anytime.`);
+      return false;
+    }
+    setState((prev) => ({
+      ...prev,
+      aiQuota: { ...currentQuota, photoCallsUsed: currentQuota.photoCallsUsed + 1 },
+    }));
+    return true;
+  }, [notify, state.aiQuota, todayIso]);
+
+  const toggleTravelMode = useCallback(
+    (enable?: boolean) => {
+      setState((prev) => {
+        const nextTravel = enable ?? !prev.travelModeEnabled;
+        const targetGym = nextTravel
+          ? prev.gyms.find((g) => g.name.toLowerCase().includes('home')) ?? prev.gyms[prev.gyms.length - 1]
+          : prev.gyms[0];
+        const gyms = prev.gyms.map((g) => ({ ...g, isActive: g.id === targetGym.id }));
+        const nextPlan = TrainingPlanService.buildPlan({
+          history: prev.trainingHistory,
+          phase: prev.dietPhase.type,
+          injuries: prev.injuries,
+          availableEquipment: targetGym.equipment.map((e) => e.type),
+          activities: prev.activities,
+          modeOverride: nextTravel ? 'MINIMALIST' : 'STANDARD',
+          startDayOffset: prev.trainingPlan.startDayOffset,
+          recovery,
+          oneRepMaxes: prev.oneRepMaxes,
+          goalPreset: prev.trainingGoalPreset,
+        });
+        return { ...prev, travelModeEnabled: nextTravel, gyms, trainingPlan: nextPlan };
+      });
+      notify(enable === false ? 'Returned to primary gym profile.' : 'Travel Mode toggled — adapted workouts to portable equipment.');
+    },
+    [notify, recovery]
+  );
+
+  const shiftWorkoutSchedule = useCallback(
+    (days = 1) => {
+      setState((prev) => {
+        const nextOffset = (prev.trainingPlan.startDayOffset + days + 7) % 7;
+        const nextSessions = prev.trainingPlan.sessions.map((s) => ({
+          ...s,
+          dayIndex: (s.dayIndex + days + 7) % 7,
+        }));
+        return {
+          ...prev,
+          trainingPlan: { ...prev.trainingPlan, startDayOffset: nextOffset, sessions: nextSessions },
+        };
+      });
+      notify(`Shifted workout schedule by ${days > 0 ? `+${days}` : days} day(s) — streak preserved.`);
+    },
+    [notify]
+  );
+
+  const skipWorkoutSession = useCallback(
+    (sessionId: string) => {
+      setState((prev) => ({
+        ...prev,
+        skippedSessionIds: prev.skippedSessionIds.includes(sessionId)
+          ? prev.skippedSessionIds
+          : [...prev.skippedSessionIds, sessionId],
+      }));
+      notify('Session marked skipped — zero guilt, your plan stays intact.');
+    },
+    [notify]
+  );
+
   const confirmCoachAction = useCallback(
-    (turnId: string, action: ProposedActionCard) => {
+    (turnId: string | null, action: ProposedActionCard) => {
+      const historyId = `hist-${Date.now()}`;
+      let undoSnapshot: Record<string, unknown> = {};
+
       if (action.actionType === 'SWAP_EXERCISE') {
         const oldId = String(action.payload.oldExerciseId ?? '');
         const newId = String(action.payload.newExerciseId ?? '');
+        undoSnapshot = { oldExerciseId: oldId, newExerciseId: newId };
         if (oldId && newId) swapExerciseInPlan(oldId, newId, 'PERMANENT');
+      } else if (action.actionType === 'ADJUST_TARGETS') {
+        const newKcal = Number(action.payload.newKcal ?? state.targets.kcal);
+        const newProteinG = Number(action.payload.newProteinG ?? state.targets.proteinG);
+        const clamped = SafetyGuard.clampCalories(
+          newKcal,
+          state.profile.sex,
+          state.targets.estimatedMaintenanceKcal
+        );
+        undoSnapshot = { previousTargets: state.targets };
+        setState((prev) => {
+          const minFatG = Math.max(50, Math.round((clamped.kcal * 0.22) / 9));
+          const carbG = Math.max(0, Math.round((clamped.kcal - newProteinG * 4 - minFatG * 9) / 4));
+          const fiberG = Math.round((clamped.kcal / 1000) * 14);
+          return {
+            ...prev,
+            targets: {
+              ...prev.targets,
+              kcal: clamped.kcal,
+              proteinG: newProteinG,
+              fatG: minFatG,
+              carbG,
+              fiberG,
+              effectiveFrom: todayIso,
+            },
+          };
+        });
+        notify(`Applied coach target update (${clamped.kcal} kcal) — tap Undo anytime.`);
+      } else if (action.actionType === 'LOG_FOOD') {
+        const foodItemId = String(action.payload.foodItemId ?? '');
+        const grams = Number(action.payload.grams ?? 150);
+        const mealSlot = (action.payload.mealSlot as MealSlot) ?? 'LUNCH';
+        const food = allFoods.find((f) => f.id === foodItemId);
+        if (food) {
+          const entryId = `coach-log-${Date.now()}`;
+          const macros = NutritionPlanner.computeEntryMacros(food, grams);
+          undoSnapshot = { createdFoodLogId: entryId };
+          setState((prev) => ({
+            ...prev,
+            foodLogs: [
+              {
+                id: entryId,
+                date: todayIso,
+                meal: mealSlot,
+                foodItemId: food.id,
+                foodName: food.name,
+                portion: { kind: 'GRAMS', value: grams },
+                resolvedGrams: grams,
+                ...macros,
+                method: 'SEARCH',
+                confidence: { level: 'HIGH', reason: 'Coach-proposed verified entry.' },
+              },
+              ...prev.foodLogs,
+            ],
+          }));
+          notify(`Logged ${grams}g ${food.name} — tap Undo anytime.`);
+        }
+      } else if (action.actionType === 'SHIFT_WORKOUT') {
+        const shiftDays = Number(action.payload.shiftDays ?? 1);
+        undoSnapshot = { shiftDays };
+        shiftWorkoutSchedule(shiftDays);
+      } else if (action.actionType === 'SWITCH_GYM_TRAVEL') {
+        const enableTravel = Boolean(action.payload.enableTravel ?? true);
+        undoSnapshot = { previousTravelMode: state.travelModeEnabled };
+        toggleTravelMode(enableTravel);
       } else if (action.actionType === 'SAVE_MEMORY') {
         const factText = String(action.payload.factText ?? '');
         const category = (action.payload.category as MemoryCategory) ?? 'PREFERENCE';
+        const memoryId = `mem-${Date.now()}`;
+        undoSnapshot = { createdMemoryId: memoryId };
         if (factText) {
           setState((prev) => ({
             ...prev,
             coachMemories: [
               {
-                memoryId: `mem-${Date.now()}`,
+                memoryId,
                 userId: prev.profile.id,
                 category,
                 factText,
-                sourceTurnId: turnId,
+                sourceTurnId: turnId ?? undefined,
                 userConfirmed: true,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
@@ -1893,31 +2134,209 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notify('Saved to your permanent Coach Memory.');
         }
       } else if (action.actionType === 'START_DIET_BREAK') {
+        undoSnapshot = { previousPhase: state.dietPhase, previousTargets: state.targets };
         startDietBreak();
+      }
+
+      const historyEntry: AppliedActionHistoryEntry = {
+        historyId,
+        actionId: action.id,
+        actionType: action.actionType,
+        title: action.title,
+        beforeSummary: action.beforeSummary,
+        afterSummary: action.afterSummary,
+        ruleIds: action.ruleIds,
+        appliedAt: new Date().toISOString(),
+        undoSnapshot,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        appliedCoachActions: [historyEntry, ...prev.appliedCoachActions],
+        dismissedProactiveIds: turnId === null ? [...prev.dismissedProactiveIds, action.id] : prev.dismissedProactiveIds,
+        coachTurns: turnId
+          ? prev.coachTurns.map((t) =>
+              t.turnId === turnId && t.proposedAction
+                ? { ...t, proposedAction: { ...t.proposedAction, status: 'CONFIRMED' } }
+                : t
+            )
+          : prev.coachTurns,
+      }));
+    },
+    [allFoods, notify, shiftWorkoutSchedule, startDietBreak, state.dietPhase, state.profile.sex, state.targets, state.travelModeEnabled, swapExerciseInPlan, todayIso, toggleTravelMode]
+  );
+
+  const dismissCoachAction = useCallback((turnId: string | null, actionId?: string) => {
+    setState((prev) => ({
+      ...prev,
+      dismissedProactiveIds:
+        turnId === null && actionId ? [...prev.dismissedProactiveIds, actionId] : prev.dismissedProactiveIds,
+      coachTurns: turnId
+        ? prev.coachTurns.map((t) =>
+            t.turnId === turnId && t.proposedAction
+              ? { ...t, proposedAction: { ...t.proposedAction, status: 'DISMISSED' } }
+              : t
+          )
+        : prev.coachTurns,
+    }));
+  }, []);
+
+  const undoCoachAction = useCallback(
+    (historyId: string) => {
+      const entry = state.appliedCoachActions.find((h) => h.historyId === historyId);
+      if (!entry || entry.undoneAt) return;
+      const snap = entry.undoSnapshot;
+
+      if (entry.actionType === 'SWAP_EXERCISE') {
+        const oldId = String(snap.oldExerciseId ?? '');
+        const newId = String(snap.newExerciseId ?? '');
+        if (oldId && newId) swapExerciseInPlan(newId, oldId, 'PERMANENT');
+      } else if (entry.actionType === 'ADJUST_TARGETS' && snap.previousTargets) {
+        setState((prev) => ({ ...prev, targets: snap.previousTargets as NutritionTargets }));
+      } else if (entry.actionType === 'LOG_FOOD' && snap.createdFoodLogId) {
+        setState((prev) => ({
+          ...prev,
+          foodLogs: prev.foodLogs.filter((l) => l.id !== snap.createdFoodLogId),
+        }));
+      } else if (entry.actionType === 'SHIFT_WORKOUT') {
+        shiftWorkoutSchedule(-Number(snap.shiftDays ?? 1));
+      } else if (entry.actionType === 'SWITCH_GYM_TRAVEL') {
+        toggleTravelMode(Boolean(snap.previousTravelMode));
+      } else if (entry.actionType === 'SAVE_MEMORY' && snap.createdMemoryId) {
+        setState((prev) => ({
+          ...prev,
+          coachMemories: prev.coachMemories.filter((m) => m.memoryId !== snap.createdMemoryId),
+        }));
+      } else if (entry.actionType === 'START_DIET_BREAK' && snap.previousPhase && snap.previousTargets) {
+        setState((prev) => ({
+          ...prev,
+          dietPhase: snap.previousPhase as DietPhase,
+          targets: snap.previousTargets as NutritionTargets,
+        }));
       }
 
       setState((prev) => ({
         ...prev,
-        coachTurns: prev.coachTurns.map((t) =>
-          t.turnId === turnId && t.proposedAction
-            ? { ...t, proposedAction: { ...t.proposedAction, status: 'CONFIRMED' } }
-            : t
+        appliedCoachActions: prev.appliedCoachActions.map((h) =>
+          h.historyId === historyId ? { ...h, undoneAt: new Date().toISOString() } : h
         ),
       }));
+      notify(`Undid "${entry.title}".`);
     },
-    [notify, startDietBreak, swapExerciseInPlan]
+    [notify, shiftWorkoutSchedule, state.appliedCoachActions, swapExerciseInPlan, toggleTravelMode]
   );
 
-  const dismissCoachAction = useCallback((turnId: string) => {
+  const logSavedMeal = useCallback(
+    (templateId: string, mealSlotOverride?: MealSlot) => {
+      const tpl = state.savedMeals.find((m) => m.id === templateId);
+      if (!tpl) return;
+      const slot = mealSlotOverride ?? tpl.mealSlot;
+      const entries: FoodLogEntry[] = tpl.items.map((item, idx) => ({
+        id: `sm-log-${Date.now()}-${idx}`,
+        date: todayIso,
+        meal: slot,
+        foodItemId: item.foodItemId,
+        foodName: item.foodName,
+        portion: { kind: 'GRAMS', value: item.grams },
+        resolvedGrams: item.grams,
+        kcal: item.kcal,
+        proteinG: item.proteinG,
+        fatG: item.fatG,
+        carbG: item.carbG,
+        fiberG: item.fiberG,
+        method: 'SEARCH',
+        confidence: { level: 'HIGH', reason: `Saved meal template (${tpl.name}).` },
+      }));
+      setState((prev) => ({ ...prev, foodLogs: [...entries, ...prev.foodLogs] }));
+      notify(`Logged saved meal "${tpl.name}" in 1 tap!`);
+    },
+    [notify, state.savedMeals, todayIso]
+  );
+
+  const saveMealAsTemplate = useCallback(
+    (name: string, mealSlot: MealSlot) => {
+      const slotItems = todayLogs.filter((l) => l.meal === mealSlot);
+      if (slotItems.length === 0) {
+        notify(`Log at least one item in ${mealSlot.toLowerCase()} first to save it as a meal.`);
+        return;
+      }
+      const tpl: SavedMealTemplate = {
+        id: `sm-${Date.now()}`,
+        name: name.trim() || `${mealSlot} Go-To`,
+        mealSlot,
+        items: slotItems.map((l) => ({
+          foodItemId: l.foodItemId,
+          foodName: l.foodName,
+          grams: l.resolvedGrams,
+          kcal: l.kcal,
+          proteinG: l.proteinG,
+          fatG: l.fatG,
+          carbG: l.carbG,
+          fiberG: l.fiberG,
+        })),
+        totalKcal: slotItems.reduce((a, b) => a + b.kcal, 0),
+        totalProteinG: Number(slotItems.reduce((a, b) => a + b.proteinG, 0).toFixed(1)),
+      };
+      setState((prev) => ({ ...prev, savedMeals: [tpl, ...prev.savedMeals] }));
+      notify(`Saved "${tpl.name}" for 1-tap repeat logging!`);
+    },
+    [notify, todayLogs]
+  );
+
+  const importExternalCsv = useCallback(
+    (csvText: string) => {
+      const res = parseExternalImportCsv(csvText, todayIso);
+      if (res.format === 'MYFITNESSPAL' && res.importedFoodLogs.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          foodLogs: [...res.importedFoodLogs, ...prev.foodLogs],
+        }));
+        notify(`Imported ${res.rowsImported} food logs from MyFitnessPal CSV!`);
+      } else if (res.format === 'HEVY_STRONG' && res.rowsImported > 0) {
+        setState((prev) => ({
+          ...prev,
+          oneRepMaxes: { ...prev.oneRepMaxes, ...res.importedMaxByExercise },
+        }));
+        notify(`Imported ${res.rowsImported} sets from Hevy/Strong CSV & updated 1RMs!`);
+      } else {
+        notify('Could not recognize CSV columns — try a Hevy, Strong, or MyFitnessPal CSV export.');
+      }
+      return { format: res.format, rowsImported: res.rowsImported };
+    },
+    [notify, todayIso]
+  );
+
+  const updateSocialSquad = useCallback((patch: Partial<WeeklySquadState>) => {
     setState((prev) => ({
       ...prev,
-      coachTurns: prev.coachTurns.map((t) =>
-        t.turnId === turnId && t.proposedAction
-          ? { ...t, proposedAction: { ...t.proposedAction, status: 'DISMISSED' } }
-          : t
-      ),
+      socialSquad: { ...prev.socialSquad, ...patch },
     }));
   }, []);
+
+  const setSquadMetric = useCallback((selectedMetric: EffortMetricKey) => {
+    setState((prev) => ({
+      ...prev,
+      socialSquad: { ...prev.socialSquad, selectedMetric },
+    }));
+  }, []);
+
+  const sendSquadReaction = useCallback(
+    (memberId: string, reaction: string) => {
+      setState((prev) => ({
+        ...prev,
+        socialSquad: {
+          ...prev.socialSquad,
+          members: prev.socialSquad.members.map((m) =>
+            m.id === memberId
+              ? { ...m, reactionsReceived: [...new Set([...m.reactionsReceived, reaction])] }
+              : m
+          ),
+        },
+      }));
+      notify(`Sent ${reaction}`);
+    },
+    [notify]
+  );
 
   const addCoachMemory = useCallback(
     (category: MemoryCategory, factText: string) => {
@@ -2098,8 +2517,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     autoSyncSmartwatchNow,
     syncWearableDemo,
     askCoach,
+    proactiveCheckIns,
     confirmCoachAction,
     dismissCoachAction,
+    undoCoachAction,
+    consumePhotoQuota,
+    logSavedMeal,
+    saveMealAsTemplate,
+    toggleTravelMode,
+    shiftWorkoutSchedule,
+    skipWorkoutSession,
+    importExternalCsv,
+    updateSocialSquad,
+    setSquadMetric,
+    sendSquadReaction,
     addCoachMemory,
     updateCoachMemory,
     deleteCoachMemory,

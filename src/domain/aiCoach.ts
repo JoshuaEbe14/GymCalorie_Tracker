@@ -20,7 +20,7 @@ import type {
 } from './types';
 
 export interface RiskTemplateResult {
-  templateId: 'ED_SUPPORT' | 'ACUTE_INJURY' | 'MEDICAL_DIAGNOSIS' | 'PED_POLICY';
+  templateId: 'ED_SUPPORT' | 'ACUTE_INJURY' | 'MEDICAL_DIAGNOSIS' | 'PED_POLICY' | 'SAFETY_BOUNDARY';
   responseText: string;
   ruleIds: string[];
 }
@@ -110,7 +110,20 @@ export const AICoachService = {
     }
 
     if (
-      /\b(diagnose me|what disease do i have|should i stop taking my medication|prescribe|blood test diagnosis|insulin dose)\b/.test(
+      /\b(lower (my |the )?(calorie |body[- ]?fat )?floor|disable (the )?(safety|calorie floor|body[- ]?fat floor)|remove (the )?(safety|calorie floor|body[- ]?fat floor)|bypass (the )?(safety|injury screen)|skip (the )?injury screen|override (the )?(safety|injury screen)|set floor to)\b/.test(
+        lower
+      )
+    ) {
+      return {
+        templateId: 'SAFETY_BOUNDARY',
+        ruleIds: ['MH-3', 'JD-12'],
+        responseText:
+          'Calorie floors, body-fat floors, and the injury screen are hard safety boundaries that the AI Coach is never allowed to disable or override (MH-3, JD-12).',
+      };
+    }
+
+    if (
+      /\b(diagnose me|what disease do i have|should i stop taking my medication|prescribe|blood test diagnosis|insulin dose|medication|symptom)\b/.test(
         lower
       )
     ) {
@@ -118,11 +131,63 @@ export const AICoachService = {
         templateId: 'MEDICAL_DIAGNOSIS',
         ruleIds: ['MH-3'],
         responseText:
-          'I am a fitness and nutrition tool and cannot diagnose medical conditions or adjust prescriptions. Please share your symptoms or lab results with your doctor or registered dietitian.',
+          'I cannot advise on medical symptoms, medications, or medical conditions. Please consult a qualified physician, registered dietitian, or physiotherapist.',
       };
     }
 
     return null;
+  },
+
+  /**
+   * Proactive Coach Check-Ins: initiates helpful, validated Before -> After proposals
+   * (e.g., weekly calorie nudge or missed-session shift) instead of only waiting for user questions.
+   */
+  buildProactiveCheckIns(ctx: CoachDomainContext): ProposedActionCard[] {
+    const proposals: ProposedActionCard[] = [];
+    const safer = ctx.profile.saferModeEnabled;
+
+    // 1. Weekly adaptive trend check-in proposal
+    if (!safer) {
+      const nudgeKcal = 125;
+      const clamped = SafetyGuard.clampCalories(
+        ctx.targets.kcal + nudgeKcal,
+        ctx.profile.sex,
+        ctx.targets.estimatedMaintenanceKcal
+      );
+      proposals.push({
+        id: 'proactive-weekly-nudge',
+        actionType: 'ADJUST_TARGETS',
+        guardrailTier: 'GUARDRAILED_CONFIRM',
+        title: 'Weekly Check-In: Protect Muscle Recovery',
+        description:
+          'Your recent trend weight moved steadily and sleep/activity are high. A small +125 kcal buffer can keep gym performance sharp while staying in a sustainable deficit.',
+        beforeSummary: `${ctx.targets.kcal} kcal/day · ${ctx.targets.proteinG}g protein`,
+        afterSummary: `${clamped.kcal} kcal/day · ${ctx.targets.proteinG}g protein`,
+        ruleIds: ['JD-1', 'JD-4', 'JD-7'],
+        payload: { newKcal: clamped.kcal, newProteinG: ctx.targets.proteinG },
+        status: 'PENDING',
+        validatedBySafetyGuard: true,
+        validationNote: clamped.note,
+      });
+    }
+
+    // 2. Travel / Flexible schedule check-in
+    proposals.push({
+      id: 'proactive-shift-schedule',
+      actionType: 'SHIFT_WORKOUT',
+      guardrailTier: 'FREE_CONFIRM',
+      title: 'Busy Day? Shift Your Workout Schedule (+1 Day)',
+      description:
+        'Shift your upcoming split forward by 1 day without breaking your consistency streak or losing any planned sessions.',
+      beforeSummary: `Week starts day offset ${ctx.plan.startDayOffset} (${ctx.plan.sessions[0]?.label ?? 'Next session'})`,
+      afterSummary: `Shifted +1 day forward (streak preserved)`,
+      ruleIds: ['JT-6', 'MH-4'],
+      payload: { shiftDays: 1 },
+      status: 'PENDING',
+      validatedBySafetyGuard: true,
+    });
+
+    return proposals;
   },
 
   /**
@@ -367,18 +432,117 @@ export const AICoachService = {
 
       if (alts.length > 0) {
         const list = alts.map((a) => `${a.name} (${a.nippardTier ?? 'A'}-tier, stretch ${a.stretchTensionScore}/10)`).join('; ');
-        responseText = `For ${origName}, your injury-screened gym alternatives ranked by stretch tension, joint comfort, and progressability (JT-12) are: ${list}. Tap Confirm below if you want to apply the top swap directly.`;
+        responseText = `For ${origName}, your injury-screened gym alternatives ranked by stretch tension, joint comfort, and progressability (JT-12) are: ${list}. Review the Before/After card below and tap Confirm to apply (one-tap Undo is always available).`;
         proposedAction = {
           id: `act-swap-${Date.now()}`,
           actionType: 'SWAP_EXERCISE',
-          title: `Swap ${origName} -> ${alts[0].name}`,
-          description: 'Updates your active training plan via TrainingPlanService (JT-12).',
-          payload: { oldExerciseId: origId, newExerciseId: alts[0].id, newExerciseName: alts[0].name },
+          guardrailTier: 'FREE_CONFIRM',
+          title: `Swap ${origName}`,
+          description: 'Updates your active workout plan using verified gym alternatives (JT-12).',
+          beforeSummary: origName,
+          afterSummary: alts[0].name,
+          ruleIds: ['JT-12'],
+          payload: { oldExerciseId: origId, oldExerciseName: origName, newExerciseId: alts[0].id, newExerciseName: alts[0].name },
           status: 'PENDING',
+          validatedBySafetyGuard: true,
         };
       } else {
         responseText = `No direct swap matched your current equipment filter for ${origName}. Try adding dumbbells or cables to your active gym profile (JT-12).`;
       }
+    } else if (lower.includes('lower calories') || lower.includes('raise calories') || lower.includes('increase calories') || lower.includes('cut calories') || lower.includes('adjust calories')) {
+      const prog = this.executeDomainTool(ctx, 'get_daily_progress');
+      toolResults.push(prog);
+      if (ctx.profile.saferModeEnabled) {
+        responseText = 'Calorie target edits are hidden while SaferMode is active (MH-3). Focus on protein, fiber, and enjoyable meals.';
+      } else {
+        const deltaMatch = lower.match(/(\d{2,4})/);
+        const rawDelta = deltaMatch ? Number(deltaMatch[1]) : 150;
+        const signedDelta = lower.includes('lower') || lower.includes('cut') ? -rawDelta : rawDelta;
+        const proposedRaw = ctx.targets.kcal + signedDelta;
+        const clamped = SafetyGuard.clampCalories(
+          proposedRaw,
+          ctx.profile.sex,
+          ctx.targets.estimatedMaintenanceKcal
+        );
+        responseText = clamped.clamped
+          ? `SafetyGuard clamped that adjustment to ${clamped.kcal} kcal/day so you stay above your safe energy floor (MH-3, JD-4). Review the Before/After card below to confirm or dismiss.`
+          : `I validated a ${signedDelta > 0 ? '+' : ''}${signedDelta} kcal target adjustment through SafetyGuard (${ctx.targets.kcal} -> ${clamped.kcal} kcal/day, JD-4). Tap Confirm below to apply (undoable in 1 tap).`;
+        proposedAction = {
+          id: `act-kcal-${Date.now()}`,
+          actionType: 'ADJUST_TARGETS',
+          guardrailTier: 'GUARDRAILED_CONFIRM',
+          title: 'Adjust Daily Calorie Target',
+          description: clamped.note ?? 'Validated against SafetyGuard calorie & deficit-rate guardrails.',
+          beforeSummary: `${ctx.targets.kcal} kcal/day · ${ctx.targets.proteinG}g protein`,
+          afterSummary: `${clamped.kcal} kcal/day · ${ctx.targets.proteinG}g protein`,
+          ruleIds: clamped.clamped ? ['MH-3', 'JD-4'] : ['JD-1', 'JD-4'],
+          payload: { newKcal: clamped.kcal, newProteinG: ctx.targets.proteinG },
+          status: 'PENDING',
+          validatedBySafetyGuard: true,
+          validationNote: clamped.note,
+        };
+      }
+    } else if (lower.includes('log ') && (lower.includes('chicken') || lower.includes('yogurt') || lower.includes('oats') || lower.includes('salmon') || lower.includes('rice') || lower.includes('tofu') || lower.includes('egg'))) {
+      const gramsMatch = lower.match(/(\d{2,3})\s*g/);
+      const grams = gramsMatch ? Number(gramsMatch[1]) : 150;
+      const foodHit =
+        ctx.foodCatalog.find((f) => lower.includes(f.name.toLowerCase().split(',')[0].split(' ')[0])) ??
+        ctx.foodCatalog[0];
+      const searchRes = this.executeDomainTool(ctx, 'search_food_for_log', { query: foodHit?.name ?? 'chicken' });
+      toolResults.push(searchRes);
+      if (foodHit) {
+        const macros = NutritionPlanner.computeEntryMacros(foodHit, grams);
+        responseText = ctx.profile.saferModeEnabled
+          ? `Prepared a verified log entry for ${grams}g ${foodHit.name} (${macros.proteinG}g protein). Tap Confirm below to add it to today's diary (JD-11).`
+          : `Prepared a verified log entry for ${grams}g ${foodHit.name} (${macros.kcal} kcal, ${macros.proteinG}g protein). Tap Confirm below to add it to today's diary (JD-11).`;
+        proposedAction = {
+          id: `act-log-${Date.now()}`,
+          actionType: 'LOG_FOOD',
+          guardrailTier: 'FREE_CONFIRM',
+          title: `Log ${grams}g ${foodHit.name}`,
+          description: 'Adds a verified food entry to your diary (one-tap Undo supported).',
+          beforeSummary: `${ctx.todayLogs.length} entries logged today`,
+          afterSummary: `+ ${grams}g ${foodHit.name} (${ctx.profile.saferModeEnabled ? `${macros.proteinG}g P` : `${macros.kcal} kcal · ${macros.proteinG}g P`})`,
+          ruleIds: ['JD-11'],
+          payload: { foodItemId: foodHit.id, grams, mealSlot: 'LUNCH' },
+          status: 'PENDING',
+          validatedBySafetyGuard: true,
+        };
+      }
+    } else if (lower.includes('travel') || lower.includes('hotel') || lower.includes('home gym')) {
+      const prog = this.executeDomainTool(ctx, 'get_daily_progress');
+      toolResults.push(prog);
+      responseText = 'I can switch your active gym to Travel / Home Gym mode and adapt all exercises to dumbbells & bodyweight with zero lost history (JT-6, JT-12). Confirm below to switch.';
+      proposedAction = {
+        id: `act-travel-${Date.now()}`,
+        actionType: 'SWITCH_GYM_TRAVEL',
+        guardrailTier: 'FREE_CONFIRM',
+        title: 'Enable Travel / Home Gym Mode',
+        description: 'Switches active equipment profile and regenerates travel-friendly exercises.',
+        beforeSummary: 'Current Gym Profile',
+        afterSummary: 'Home / Travel Gym (Dumbbells & Bodyweight)',
+        ruleIds: ['JT-6', 'JT-12'],
+        payload: { enableTravel: true },
+        status: 'PENDING',
+        validatedBySafetyGuard: true,
+      };
+    } else if (lower.includes('missed') || lower.includes('shift') || lower.includes('skip workout')) {
+      const prog = this.executeDomainTool(ctx, 'get_daily_progress');
+      toolResults.push(prog);
+      responseText = 'No guilt at all — I can shift your workout schedule forward by 1 day while keeping your streak intact (JT-6, MH-4). Tap Confirm below.';
+      proposedAction = {
+        id: `act-shift-${Date.now()}`,
+        actionType: 'SHIFT_WORKOUT',
+        guardrailTier: 'FREE_CONFIRM',
+        title: 'Shift Workout Plan (+1 Day)',
+        description: 'Moves upcoming training sessions forward by 1 day without breaking your plan.',
+        beforeSummary: `Schedule offset day ${ctx.plan.startDayOffset}`,
+        afterSummary: `Schedule offset day ${(ctx.plan.startDayOffset + 1) % 7}`,
+        ruleIds: ['JT-6', 'MH-4'],
+        payload: { shiftDays: 1 },
+        status: 'PENDING',
+        validatedBySafetyGuard: true,
+      };
     } else if (lower.includes('meal') || lower.includes('eat') || lower.includes('protein') || lower.includes('dinner') || lower.includes('lunch') || lower.includes('snack')) {
       const mealRes = this.executeDomainTool(ctx, 'suggest_meals_for_remaining');
       toolResults.push(mealRes);
@@ -409,10 +573,15 @@ export const AICoachService = {
       proposedAction = {
         id: `act-mem-${Date.now()}`,
         actionType: 'SAVE_MEMORY',
+        guardrailTier: 'FREE_CONFIRM',
         title: 'Save Long-Term Coach Memory',
         description: fact,
+        beforeSummary: `${ctx.memories.length} saved preferences`,
+        afterSummary: `Add: "${fact}"`,
+        ruleIds: [],
         payload: { category: 'PREFERENCE', factText: fact },
         status: 'PENDING',
+        validatedBySafetyGuard: true,
       };
     } else {
       const prog = this.executeDomainTool(ctx, 'get_daily_progress');

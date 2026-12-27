@@ -324,7 +324,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       .catch((err) => {
         console.error('ClinicalAnatomy3D load error:', err);
         if (!disposed) {
-          setErrorMsg('Could not load 3D medical anatomy model.');
+          setErrorMsg('Could not load 3D anatomy model.');
           setLoading(false);
         }
       });
@@ -614,7 +614,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       </div>
 
       <div style={{ fontSize: '0.67rem', color: '#64748b', textAlign: 'right', marginBottom: '0.25rem' }}>
-        3D Clinical Model: Z-Anatomy (CC-BY-SA 4.0) &amp; BodyParts3D (DBCLS, CC-BY-SA 2.1 JP)
+        3D Anatomy Model: Z-Anatomy (CC-BY-SA 4.0) &amp; BodyParts3D (DBCLS, CC-BY-SA 2.1 JP)
       </div>
     </div>
   );

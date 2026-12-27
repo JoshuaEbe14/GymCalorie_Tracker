@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { Flame, ScanLine, ShieldCheck } from 'lucide-react';
 import type { BodyFatDistributionRegion, BodyFatStorageAnalysis } from '../domain/nutritionQuality';
-import { ClinicalAnatomy3D } from './ClinicalAnatomy3D';
+
+const LazyAnatomy3D = lazy(() =>
+  import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
+);
 
 interface BodyFatStorageMapProps {
   analysis: BodyFatStorageAnalysis;
@@ -30,7 +33,7 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
   };
 
   return (
-    <section className="cyber-hud-card fat-hud" aria-label="3D Clinical Body Fat Storage Map">
+    <section className="cyber-hud-card fat-hud" aria-label="3D Body Fat Anatomy View">
       <div className="cyber-hud-top" style={{ flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <div className="row-wrap" style={{ gap: '0.45rem' }}>
@@ -62,15 +65,32 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
         )}
       </div>
 
-      {/* Real Clinical 3D Transparent Muscle Exoskeleton + Highlighted Visceral & Subcutaneous Fat Regions */}
-      <ClinicalAnatomy3D
-        mode="FAT"
-        selectedFatRegion={selectedRegionId}
-        visceralFatAreaCm2={analysis.visceralFatAreaCm2}
-        shellOpacity={shellOpacity}
-        heightPx={365}
-        initialPreset="FRONT"
-      />
+      {/* Lazy-Loaded 3D Transparent Muscle Exoskeleton + Highlighted Visceral & Subcutaneous Fat Regions */}
+      <Suspense
+        fallback={
+          <div
+            className="cyber-stage"
+            style={{
+              height: 365,
+              display: 'grid',
+              placeItems: 'center',
+              color: '#94a3b8',
+              fontSize: '0.86rem',
+            }}
+          >
+            Loading 3D Anatomy View…
+          </div>
+        }
+      >
+        <LazyAnatomy3D
+          mode="FAT"
+          selectedFatRegion={selectedRegionId}
+          visceralFatAreaCm2={analysis.visceralFatAreaCm2}
+          shellOpacity={shellOpacity}
+          heightPx={365}
+          initialPreset="FRONT"
+        />
+      </Suspense>
 
       {/* Transparent Muscle Exoskeleton Opacity Control */}
       <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.75rem' }}>

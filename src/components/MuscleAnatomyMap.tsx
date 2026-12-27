@@ -1,7 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { MuscleGroup } from '../domain/types';
-import { ClinicalAnatomy3D, type CameraPreset } from './ClinicalAnatomy3D';
+import type { CameraPreset } from './ClinicalAnatomy3D';
+
+const LazyAnatomy3D = lazy(() =>
+  import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
+);
 
 interface MuscleAnatomyMapProps {
   primaryMuscles: MuscleGroup[];
@@ -67,7 +71,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   };
 
   return (
-    <section className="cyber-hud-card" aria-label="3D Clinical Muscle Anatomy Viewer">
+    <section className="cyber-hud-card" aria-label="3D Muscle Anatomy View">
       {/* Top HUD Header Bar */}
       <div className="cyber-hud-top" style={{ flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0, flex: '1 1 180px' }}>
@@ -81,7 +85,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             </span>
           </div>
           <div className="cyber-hud-sub">
-            CLINICAL 3D ATLAS · HYPERTROPHY WINDOW <span className="cyber-green tabular">{recoveryCountdown}</span>
+            3D ANATOMY VIEW · TIME SINCE TRAINED <span className="cyber-green tabular">{recoveryCountdown}</span>
           </div>
         </div>
 
@@ -132,16 +136,33 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
         )}
       </div>
 
-      {/* Real Clinical 3D Transparent Muscular Exoskeleton + Selective Muscle Highlighting */}
-      <ClinicalAnatomy3D
-        mode="MUSCLE"
-        primaryMuscles={activePrimary}
-        secondaryMuscles={activeSecondary}
-        shellOpacity={shellOpacity}
-        heightPx={385}
-        initialPreset={initialPreset}
-        onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
-      />
+      {/* Lazy-Loaded 3D Transparent Muscular Exoskeleton + Selective Muscle Highlighting */}
+      <Suspense
+        fallback={
+          <div
+            className="cyber-stage"
+            style={{
+              height: 385,
+              display: 'grid',
+              placeItems: 'center',
+              color: '#94a3b8',
+              fontSize: '0.86rem',
+            }}
+          >
+            Loading 3D Anatomy View…
+          </div>
+        }
+      >
+        <LazyAnatomy3D
+          mode="MUSCLE"
+          primaryMuscles={activePrimary}
+          secondaryMuscles={activeSecondary}
+          shellOpacity={shellOpacity}
+          heightPx={385}
+          initialPreset={initialPreset}
+          onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
+        />
+      </Suspense>
 
       {/* Shell Transparency Control */}
       <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.45rem' }}>

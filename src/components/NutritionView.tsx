@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Camera,
   Check,
   ChefHat,
@@ -10,6 +11,8 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Video,
+  VideoOff,
   Zap,
 } from 'lucide-react';
 import { MealPhotoEstimatorAdapter, VerifiedFoodAdapter } from '../adapters/foodDataAdapter';
@@ -47,6 +50,9 @@ export const NutritionView: React.FC = () => {
     quickAddFood,
     deleteFoodLog,
     copyYesterdayLogs,
+    logSavedMeal,
+    saveMealAsTemplate,
+    consumePhotoQuota,
     addCustomFood,
     addBodyCompReport,
     notify,
@@ -85,10 +91,101 @@ export const NutritionView: React.FC = () => {
   const [portionValue, setPortionValue] = useState<number>(150);
   const [servingLabel, setServingLabel] = useState<string>('');
 
-  // Barcode
+  // Barcode & Live Camera Scanner
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeResult, setBarcodeResult] = useState<FoodItem | null>(null);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Recent unique foods for 1-tap repeat logging
+  const recentFoods = useMemo(() => {
+    const seen = new Set<string>();
+    const list: FoodItem[] = [];
+    for (const log of [...state.foodLogs].reverse()) {
+      if (seen.has(log.foodItemId)) continue;
+      const match = allFoods.find((f) => f.id === log.foodItemId);
+      if (match) {
+        seen.add(log.foodItemId);
+        list.push(match);
+      }
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [state.foodLogs, allFoods]);
+
+  const stopCameraScanner = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  useEffect(() => {
+    if (!addOpen || mode !== 'BARCODE') {
+      stopCameraScanner();
+    }
+    return () => stopCameraScanner();
+  }, [addOpen, mode]);
+
+  const startCameraBarcodeScanner = async () => {
+    setCameraStatus(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraStatus('Camera API unavailable in this browser — type a barcode below.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      requestAnimationFrame(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => undefined);
+        }
+      });
+
+      const BarcodeCtor = (window as unknown as { BarcodeDetector?: new (opts?: { formats: string[] }) => { detect: (el: HTMLVideoElement) => Promise<Array<{ rawValue: string }>> } }).BarcodeDetector;
+      if (!BarcodeCtor) {
+        setCameraStatus('Camera live! Browser lacks native BarcodeDetector — enter code manually or test on Chrome/Android/iOS Capacitor.');
+        return;
+      }
+
+      const detector = new BarcodeCtor({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+      setCameraStatus('Point camera at a food barcode…');
+
+      const scanLoop = async () => {
+        if (!streamRef.current || !videoRef.current) return;
+        try {
+          if (videoRef.current.readyState >= 2) {
+            const codes = await detector.detect(videoRef.current);
+            if (codes.length > 0 && codes[0].rawValue) {
+              const code = codes[0].rawValue;
+              setBarcodeInput(code);
+              stopCameraScanner();
+              setCameraStatus(`Scanned barcode: ${code}`);
+              await handleBarcodeLookup(code);
+              return;
+            }
+          }
+        } catch {
+          // Ignore single frame decode errors
+        }
+        if (streamRef.current) {
+          setTimeout(scanLoop, 350);
+        }
+      };
+      setTimeout(scanLoop, 500);
+    } catch {
+      setCameraStatus('Camera permission denied or no camera detected — enter barcode below.');
+    }
+  };
 
   // Photo estimator
   const [photoNote, setPhotoNote] = useState('');
@@ -139,6 +236,7 @@ export const NutritionView: React.FC = () => {
   };
 
   const handlePhotoAnalyze = async (fileName: string) => {
+    if (!consumePhotoQuota()) return;
     const est = await MealPhotoEstimatorAdapter.estimateMealFromPhoto(fileName, photoNote);
     setPhotoEstimate(est);
   };
@@ -209,6 +307,51 @@ export const NutritionView: React.FC = () => {
 
       {/* Automatic Smartwatch Energy Integration */}
       <SmartwatchAutoStrip />
+
+      {/* Fast Repeat Logging: 1-Tap Saved Meals & Recents */}
+      {(state.savedMeals.length > 0 || recentFoods.length > 0) && (
+        <section className="card card-compact stack" style={{ gap: '0.55rem' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: '0.88rem' }}>
+              <Bookmark size={14} style={{ verticalAlign: '-2px', marginRight: 4 }} aria-hidden="true" />
+              1-Tap Repeat Logging (Saved Meals &amp; Recents)
+            </strong>
+            <span className="card-subtitle" style={{ fontSize: '0.76rem' }}>
+              Log repeat meals in 1 tap
+            </span>
+          </div>
+          <div className="row-wrap" style={{ gap: '0.4rem' }}>
+            {state.savedMeals.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => logSavedMeal(tpl.id)}
+                title={`Log all ${tpl.items.length} items (${tpl.totalProteinG}g P)`}
+              >
+                + {tpl.name} {!safer ? `(${tpl.totalKcal} kcal · ${tpl.totalProteinG}g P)` : `(${tpl.totalProteinG}g P)`}
+              </button>
+            ))}
+            {recentFoods.slice(0, 3).map((rf) => (
+              <button
+                key={rf.id}
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() =>
+                  logFood(
+                    rf,
+                    { kind: 'GRAMS', value: rf.servingSizes[0]?.grams ?? 100 },
+                    mealSlot,
+                    'SEARCH'
+                  )
+                }
+              >
+                ↻ {rf.name.split(',')[0]}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Cronometer-Style Top Summary: Rings + Macro Bars */}
       <div className="grid-2">
@@ -382,6 +525,11 @@ export const NutritionView: React.FC = () => {
               </div>
             ))}
           </div>
+          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
+            <Info size={11} style={{ verticalAlign: '-1px', marginRight: 3 }} aria-hidden="true" />
+            Micronutrient note: Packaged food labels often omit trace micronutrients — totals marked
+            incomplete should not be read as deficiencies.
+          </div>
         </section>
       </div>
 
@@ -412,13 +560,25 @@ export const NutritionView: React.FC = () => {
                       : 'Nothing logged'}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => openAddForMeal(slot, 'SEARCH')}
-                >
-                  <Plus size={14} aria-hidden="true" /> Add
-                </button>
+                <div className="row" style={{ gap: '0.35rem' }}>
+                  {items.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => saveMealAsTemplate(`Saved ${title}`, slot)}
+                      title="Save this meal as a 1-tap template"
+                    >
+                      <Bookmark size={13} aria-hidden="true" /> Save
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => openAddForMeal(slot, 'SEARCH')}
+                  >
+                    <Plus size={14} aria-hidden="true" /> Add
+                  </button>
+                </div>
               </div>
 
               {items.map((entry) => (
@@ -646,6 +806,55 @@ export const NutritionView: React.FC = () => {
 
         {mode === 'BARCODE' && (
           <div className="stack">
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
+              <span className="card-subtitle" style={{ fontSize: '0.8rem' }}>
+                Scan with live rear camera or type UPC/EAN barcode
+              </span>
+              {!cameraActive ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={startCameraBarcodeScanner}
+                >
+                  <Video size={14} aria-hidden="true" /> Start Camera Scanner
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={stopCameraScanner}
+                >
+                  <VideoOff size={14} aria-hidden="true" /> Stop Camera
+                </button>
+              )}
+            </div>
+
+            {cameraActive && (
+              <div style={{ position: 'relative', borderRadius: 12, overflow: 'hidden', background: '#000' }}>
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  style={{ width: '100%', maxHeight: 210, objectFit: 'cover', display: 'block' }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: '25% 12%',
+                    border: '2px solid #22f39b',
+                    borderRadius: 10,
+                    pointerEvents: 'none',
+                  }}
+                />
+              </div>
+            )}
+
+            {cameraStatus && (
+              <div className="notice-box" style={{ fontSize: '0.8rem' }}>
+                {cameraStatus}
+              </div>
+            )}
+
             <div className="row">
               <input
                 type="text"
@@ -705,6 +914,14 @@ export const NutritionView: React.FC = () => {
 
         {mode === 'PHOTO' && (
           <div className="stack">
+            <div className="row-between">
+              <span className="card-subtitle" style={{ fontSize: '0.8rem' }}>
+                AI Photo Estimation (editable before logging)
+              </span>
+              <span className="badge badge-brand tabular">
+                Quota: {state.aiQuota.photoCallsUsed}/{state.aiQuota.photoCallsLimit} today
+              </span>
+            </div>
             <input
               type="file"
               accept="image/*"

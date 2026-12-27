@@ -3,6 +3,7 @@ import {
   Bell,
   CloudUpload,
   Download,
+  FileUp,
   RefreshCw,
   Shield,
   Smartphone,
@@ -27,10 +28,13 @@ export const SettingsView: React.FC = () => {
     syncWithCloudServer,
     exportAccountJson,
     exportFoodLogsCsv,
+    importExternalCsv,
     deleteAccountPermanently,
     restartOnboarding,
     notify,
   } = useApp();
+
+  const [importStatus, setImportStatus] = useState<string | null>(null);
 
   const [emailInput, setEmailInput] = useState('');
   const [wearProvider, setWearProvider] = useState<WearableSample['provider']>('APPLE_HEALTHKIT');
@@ -305,11 +309,72 @@ export const SettingsView: React.FC = () => {
 
         <section className="card stack">
           <h2 className="card-title">
-            <Download size={16} aria-hidden="true" /> Data Portability &amp; Permanent Deletion
+            <Download size={16} aria-hidden="true" /> Import, Data Portability &amp; Permanent Deletion
           </h2>
           <p className="card-subtitle">
-            Export portable JSON/CSV archives anytime (GDPR/CCPA/Apple/Google Play compliant).
+            Switch seamlessly from Hevy, Strong, or MyFitnessPal CSV exports, or export portable
+            JSON/CSV archives anytime (App Store / Google Play / GDPR compliant).
           </p>
+
+          <div
+            style={{
+              padding: '0.7rem 0.85rem',
+              borderRadius: 12,
+              background: 'var(--surface-subtle)',
+              border: '1px solid var(--border)',
+            }}
+            className="stack"
+          >
+            <strong style={{ fontSize: '0.86rem' }}>
+              <FileUp size={14} style={{ verticalAlign: '-2px', marginRight: 4 }} aria-hidden="true" />
+              Import from Hevy / Strong / MyFitnessPal (CSV)
+            </strong>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              aria-label="Upload Hevy, Strong, or MyFitnessPal CSV export"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                file.text().then((txt) => {
+                  const res = importExternalCsv(txt);
+                  setImportStatus(
+                    res.rowsImported > 0
+                      ? `Imported ${res.rowsImported} rows (${res.format.replace(/_/g, ' ')})`
+                      : 'Could not detect Hevy, Strong, or MyFitnessPal CSV columns.'
+                  );
+                });
+              }}
+            />
+            <div className="row-wrap" style={{ gap: '0.4rem' }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  const sampleHevy =
+                    'exercise_title,weight_kg,reps\nBarbell Bench Press,85,5\nBarbell Back Squat,115,5\nRomanian Deadlift,110,6';
+                  const res = importExternalCsv(sampleHevy);
+                  setImportStatus(`Sample Hevy import: ${res.rowsImported} sets parsed into 1RMs.`);
+                }}
+              >
+                Try Sample Hevy CSV
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  const sampleMfp =
+                    'Date,Meal,Food,Calories,Protein,Fat,Carbs,Fiber\n2026-12-28,Lunch,Grilled Salmon Bowl,540,42,18,52,6';
+                  const res = importExternalCsv(sampleMfp);
+                  setImportStatus(`Sample MyFitnessPal import: ${res.rowsImported} meal logged.`);
+                }}
+              >
+                Try Sample MFP CSV
+              </button>
+            </div>
+            {importStatus && <span className="badge badge-success">{importStatus}</span>}
+          </div>
+
           <div className="row-wrap">
             <button type="button" className="btn btn-primary btn-sm" onClick={exportAccountJson}>
               Export Full JSON Backup
