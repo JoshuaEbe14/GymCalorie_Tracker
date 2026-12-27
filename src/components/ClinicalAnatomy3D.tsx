@@ -21,13 +21,20 @@ interface ClinicalAnatomy3DProps {
   secondaryMuscles?: MuscleGroup[];
   selectedFatRegion?: BodyFatDistributionRegion['id'];
   visceralFatAreaCm2?: number;
-  subcutaneousOpacity?: number;
+  shellOpacity?: number;
   heightPx?: number;
   initialPreset?: CameraPreset;
   onSelectStructure?: (info: { clinicalName: string; muscleGroup: MuscleGroup | null }) => void;
 }
 
-// Shared singleton GLTF/Draco loader & cache so switching tabs or Workout <-> Diary is fast & mobile-friendly
+// Maps each InBody fat-storage region to the anatomical muscle/body zones underneath
+const FAT_REGION_TO_MUSCLES: Record<BodyFatDistributionRegion['id'], MuscleGroup[]> = {
+  VISCERAL: [],
+  TRUNK_SUBQ: ['ABS', 'CHEST', 'BACK'],
+  LOWER_SUBQ: ['GLUTES', 'QUADS', 'HAMSTRINGS'],
+  UPPER_SUBQ: ['BICEPS', 'TRICEPS', 'FRONT_DELTS', 'SIDE_DELTS', 'REAR_DELTS'],
+};
+
 let sharedLoader: GLTFLoader | null = null;
 function getSharedGltfLoader(): GLTFLoader {
   if (sharedLoader) return sharedLoader;
@@ -70,8 +77,8 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   secondaryMuscles = [],
   selectedFatRegion = 'VISCERAL',
   visceralFatAreaCm2 = 55,
-  subcutaneousOpacity = 0.42,
-  heightPx = 370,
+  shellOpacity = 0.18,
+  heightPx = 385,
   initialPreset = 'FRONT',
   onSelectStructure,
 }) => {
@@ -80,20 +87,20 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const muscleMeshesRef = useRef<Array<{ mesh: THREE.Mesh; rawName: string; group: MuscleGroup | null }>>([]);
   const skeletonGroupRef = useRef<THREE.Group | null>(null);
-  const visceralGroupRef = useRef<THREE.Group | null>(null);
-  const fatOverlaysRef = useRef<Record<string, THREE.Mesh>>({});
+  const visceralMeshesRef = useRef<Array<{ mesh: THREE.Mesh; kind: 'OMENTUM_VISCERAL_FAT' | 'ABDOMINAL_ORGAN' | 'OTHER' }>>([]);
+  const visceralCoreHaloRef = useRef<THREE.Mesh | null>(null);
   const raycasterRef = useRef(new THREE.Raycaster());
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showSkeleton, setShowSkeleton] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(false); // Pure transparent muscle exoskeleton by default!
   const [activePreset, setActivePreset] = useState<CameraPreset>(initialPreset);
+  const [inspectedMeshName, setInspectedMeshName] = useState<string | null>(null);
   const [inspectedLabel, setInspectedLabel] = useState<string | null>(null);
 
   const primaryKey = primaryMuscles.join(',');
   const secondaryKey = secondaryMuscles.join(',');
 
-  // Camera framing presets calibrated to normalized 1.8m human centered at (0, 0, 0)
   const applyCameraPreset = (preset: CameraPreset) => {
     setActivePreset(preset);
     const cam = cameraRef.current;
@@ -101,12 +108,12 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     if (!cam || !ctrl) return;
 
     const map: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-      FRONT: { pos: [0, 0.12, 2.35], target: [0, 0.04, 0] },
-      BACK: { pos: [0, 0.12, -2.35], target: [0, 0.04, 0] },
-      LEFT: { pos: [2.3, 0.1, 0.2], target: [0, 0.04, 0] },
-      RIGHT: { pos: [-2.3, 0.1, 0.2], target: [0, 0.04, 0] },
-      UPPER: { pos: [0, 0.42, 1.38], target: [0, 0.34, 0] },
-      LOWER: { pos: [0, -0.35, 1.55], target: [0, -0.4, 0] },
+      FRONT: { pos: [0, 0.12, 2.32], target: [0, 0.04, 0] },
+      BACK: { pos: [0, 0.12, -2.32], target: [0, 0.04, 0] },
+      LEFT: { pos: [2.25, 0.1, 0.2], target: [0, 0.04, 0] },
+      RIGHT: { pos: [-2.25, 0.1, 0.2], target: [0, 0.04, 0] },
+      UPPER: { pos: [0, 0.42, 1.35], target: [0, 0.34, 0] },
+      LOWER: { pos: [0, -0.35, 1.52], target: [0, -0.4, 0] },
     };
     const cfg = map[preset];
     cam.position.set(...cfg.pos);
@@ -114,7 +121,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     ctrl.update();
   };
 
-  // Initialize Three.js WebGL scene + load real Z-Anatomy GLB models
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -141,48 +147,48 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.22;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 30);
-    camera.position.set(0, 0.12, 2.35);
+    camera.position.set(0, 0.12, 2.32);
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
-    controls.minDistance = 0.75;
+    controls.minDistance = 0.72;
     controls.maxDistance = 4.2;
     controls.target.set(0, 0.04, 0);
     controls.update();
     controlsRef.current = controls;
 
-    // Studio clinical 3-point lighting + subtle rim highlight
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 1.05);
+    // Clinical hologram lighting setup
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x0b1324, 1.15);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
-    keyLight.position.set(2.2, 3.2, 3.0);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.75);
+    keyLight.position.set(2.2, 3.0, 3.2);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
-    fillLight.position.set(-2.5, 1.4, -2.2);
-    scene.add(fillLight);
+    const sideCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.05);
+    sideCyanLight.position.set(-2.6, 1.5, -1.8);
+    scene.add(sideCyanLight);
 
-    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b, 0.7);
-    rimLight.position.set(0, 2.0, -3.2);
+    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b, 0.9);
+    rimLight.position.set(0.4, 2.2, -3.2);
     scene.add(rimLight);
 
-    // Subtle clinical circular floor platform ring
+    // Subtle clinical circular scanner ring under feet
     const floorRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.44, 64),
+      new THREE.RingGeometry(0.42, 0.445, 64),
       new THREE.MeshBasicMaterial({
         color: mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.3,
         side: THREE.DoubleSide,
       })
     );
@@ -193,7 +199,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     const rootPivot = new THREE.Group();
     scene.add(rootPivot);
 
-    // Load medical Z-Anatomy GLB layers
     const loads: Array<Promise<THREE.Group | null>> = [
       loadCachedGlb('/models/muscular.glb'),
       loadCachedGlb('/models/skeletal.glb').catch(() => null),
@@ -204,7 +209,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       .then(([muscular, skeletal, visceral]) => {
         if (disposed || !muscular) return;
 
-        // Compute unified bounding box on muscular model so all layers align identically
         const box = new THREE.Box3().setFromObject(muscular);
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
@@ -217,14 +221,13 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         const alignLayer = (grp: THREE.Group) => {
           grp.scale.setScalar(scale);
           grp.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
-          // Check if model is Z-up vs Y-up (Z-Anatomy Blender glTF exports Y-up, verify height axis)
           if (size.z > size.y * 1.2) {
             grp.rotation.x = -Math.PI / 2;
           }
           rootPivot.add(grp);
         };
 
-        // 1. Muscular System
+        // 1. Transparent Clinical Muscular Exoskeleton Shell
         const collected: Array<{ mesh: THREE.Mesh; rawName: string; group: MuscleGroup | null }> = [];
         muscular.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
@@ -235,133 +238,84 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           }
           const group = mapAnatomyNameToMuscleGroup(rawName);
           obj.material = new THREE.MeshStandardMaterial({
-            color: mode === 'MUSCLE' ? 0x3b242c : 0x2a3447,
-            roughness: 0.48,
-            metalness: 0.08,
-            transparent: mode === 'FAT',
-            opacity: mode === 'FAT' ? 0.34 : 1.0,
+            color: 0x7dd3fc,
+            emissive: 0x164e63,
+            emissiveIntensity: 0.28,
+            roughness: 0.25,
+            metalness: 0.12,
+            transparent: true,
+            opacity: shellOpacity,
+            depthWrite: false,
           });
           collected.push({ mesh: obj, rawName, group });
         });
         muscleMeshesRef.current = collected;
         alignLayer(muscular);
 
-        // 2. Skeletal Reference System
+        // 2. Optional Skeletal Reference (off by default so pure transparent muscle exoskeleton shines)
         if (skeletal) {
           skeletal.traverse((obj) => {
             if (!(obj instanceof THREE.Mesh)) return;
             obj.material = new THREE.MeshStandardMaterial({
-              color: 0xd9d3c5,
-              roughness: 0.65,
+              color: 0xe2e8f0,
+              roughness: 0.6,
               metalness: 0.05,
               transparent: true,
-              opacity: mode === 'FAT' ? 0.55 : 0.72,
+              opacity: 0.35,
+              depthWrite: false,
             });
           });
+          skeletal.visible = showSkeleton;
           skeletonGroupRef.current = skeletal;
           alignLayer(skeletal);
         }
 
-        // 3. Visceral Organ & Adipose Envelopes (Fat Analysis Mode)
+        // 3. Visceral Organs + Greater Omentum Adipose Core (Food / Fat Storage Mode)
         if (mode === 'FAT') {
+          const vMeshes: typeof visceralMeshesRef.current = [];
           if (visceral) {
             visceral.traverse((obj) => {
               if (!(obj instanceof THREE.Mesh)) return;
               const rawName = obj.name || obj.parent?.name || '';
               const kind = classifyVisceralMesh(rawName);
-              if (kind === 'OMENTUM_VISCERAL_FAT') {
-                obj.material = new THREE.MeshStandardMaterial({
-                  color: 0xf59e0b,
-                  emissive: 0xf97316,
-                  emissiveIntensity: 0.65,
-                  roughness: 0.32,
-                  transparent: true,
-                  opacity: 0.92,
-                });
-              } else if (kind === 'ABDOMINAL_ORGAN') {
-                obj.material = new THREE.MeshStandardMaterial({
-                  color: 0x993b4b,
-                  emissive: 0x38bdf8,
-                  emissiveIntensity: 0.14,
-                  roughness: 0.42,
-                  transparent: true,
-                  opacity: 0.78,
-                });
-              } else {
+              if (kind === 'OTHER') {
                 obj.visible = false;
+                return;
               }
+              obj.material = new THREE.MeshStandardMaterial({
+                color: kind === 'OMENTUM_VISCERAL_FAT' ? 0xf59e0b : 0x38bdf8,
+                emissive: kind === 'OMENTUM_VISCERAL_FAT' ? 0xf97316 : 0x0284c7,
+                emissiveIntensity: kind === 'OMENTUM_VISCERAL_FAT' ? 0.85 : 0.3,
+                roughness: 0.3,
+                transparent: true,
+                opacity: kind === 'OMENTUM_VISCERAL_FAT' ? 0.96 : 0.42,
+                depthWrite: kind === 'OMENTUM_VISCERAL_FAT',
+              });
+              vMeshes.push({ mesh: obj, kind });
             });
-            visceralGroupRef.current = visceral;
+            visceralMeshesRef.current = vMeshes;
             alignLayer(visceral);
           }
 
-          // Translucent anatomical Subcutaneous & Visceral Core volumetric shells aligned to torso/hips/arms
-          const fatOverlays: Record<string, THREE.Mesh> = {};
-          const makeShell = (
-            geom: THREE.BufferGeometry,
-            pos: [number, number, number],
-            scaleVec: [number, number, number],
-            colorHex: number,
-            emissiveHex: number,
-            name: string
-          ) => {
-            const mat = new THREE.MeshPhysicalMaterial({
-              color: colorHex,
-              emissive: emissiveHex,
-              emissiveIntensity: 0.22,
-              roughness: 0.35,
-              transmission: 0.12,
+          // Deep abdominal visceral fat core halo scaled to user's InBody 770 VFA cm^2
+          const vfaScale = Math.min(1.35, Math.max(0.72, visceralFatAreaCm2 / 65));
+          const halo = new THREE.Mesh(
+            new THREE.SphereGeometry(0.11, 32, 24),
+            new THREE.MeshStandardMaterial({
+              color: 0x38bdf8,
+              emissive: 0x0ea5e9,
+              emissiveIntensity: 0.75,
+              roughness: 0.2,
               transparent: true,
-              opacity: subcutaneousOpacity,
+              opacity: 0.36,
               depthWrite: false,
-            });
-            const m = new THREE.Mesh(geom, mat);
-            m.position.set(...pos);
-            m.scale.set(...scaleVec);
-            m.name = name;
-            rootPivot.add(m);
-            return m;
-          };
-
-          // Visceral Deep Core glowing halo inside abdominal cavity
-          const vfaScale = Math.min(1.35, Math.max(0.75, visceralFatAreaCm2 / 65));
-          fatOverlays.VISCERAL = makeShell(
-            new THREE.SphereGeometry(0.115, 32, 24),
-            [0, 0.1, 0.03],
-            [1.05 * vfaScale, 1.25 * vfaScale, 0.8 * vfaScale],
-            0x38bdf8,
-            0x0ea5e9,
-            'Visceral Adipose Core (Internal Cavity)'
+            })
           );
-          // Subcutaneous Trunk & Waist Shell
-          fatOverlays.TRUNK_SUBQ = makeShell(
-            new THREE.CylinderGeometry(0.155, 0.165, 0.36, 32, 1, false),
-            [0, 0.12, 0.01],
-            [1.08, 1.0, 0.76],
-            0xf59e0b,
-            0xd97706,
-            'Subcutaneous Trunk & Waist Adipose Layer'
-          );
-          // Lower Body (Hips / Glutes / Thighs)
-          fatOverlays.LOWER_SUBQ = makeShell(
-            new THREE.CylinderGeometry(0.175, 0.145, 0.34, 32, 1, false),
-            [0, -0.18, 0],
-            [1.05, 1.0, 0.76],
-            0xfbbf24,
-            0xb45309,
-            'Gluteofemoral Subcutaneous Fat (Hips & Thighs)'
-          );
-          // Upper Body (Arms / Upper Torso)
-          fatOverlays.UPPER_SUBQ = makeShell(
-            new THREE.CylinderGeometry(0.22, 0.16, 0.22, 32, 1, false),
-            [0, 0.38, 0],
-            [1.05, 1.0, 0.65],
-            0xfde68a,
-            0xd97706,
-            'Upper Body Subcutaneous Layer (Arms & Shoulders)'
-          );
-
-          fatOverlaysRef.current = fatOverlays;
+          halo.position.set(0, 0.1, 0.03);
+          halo.scale.set(1.05 * vfaScale, 1.2 * vfaScale, 0.78 * vfaScale);
+          halo.name = 'Visceral Adipose Core (InBody VFA)';
+          rootPivot.add(halo);
+          visceralCoreHaloRef.current = halo;
         }
 
         applyCameraPreset(initialPreset);
@@ -375,14 +329,14 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         }
       });
 
-    // Click / Tap Raycasting to inspect individual muscles or fat depots
+    // Click / Tap Raycasting: highlight & name any individual muscle on the transparent exoskeleton
     let pointerDownPos = { x: 0, y: 0 };
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     };
     const onPointerUp = (e: PointerEvent) => {
       const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (dist > 6) return; // Ignore drag-orbit gestures
+      if (dist > 6) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(
@@ -391,23 +345,17 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       );
       raycasterRef.current.setFromCamera(ndc, camera);
 
-      const targets =
-        mode === 'MUSCLE'
-          ? muscleMeshesRef.current.map((m) => m.mesh)
-          : [
-              ...Object.values(fatOverlaysRef.current),
-              ...muscleMeshesRef.current.map((m) => m.mesh),
-            ];
-
+      const targets = muscleMeshesRef.current.map((m) => m.mesh);
       const hits = raycasterRef.current.intersectObjects(targets, false);
       if (hits.length > 0) {
         const hitMesh = hits[0].object as THREE.Mesh;
         const rec = muscleMeshesRef.current.find((m) => m.mesh === hitMesh);
-        const label = rec
-          ? formatClinicalAnatomyLabel(rec.rawName)
-          : hitMesh.name || 'Anatomical Structure';
-        setInspectedLabel(label);
-        onSelectStructure?.({ clinicalName: label, muscleGroup: rec?.group ?? null });
+        if (rec) {
+          const label = formatClinicalAnatomyLabel(rec.rawName);
+          setInspectedMeshName((prev) => (prev === rec.rawName ? null : rec.rawName));
+          setInspectedLabel((prev) => (prev === label ? null : label));
+          onSelectStructure?.({ clinicalName: label, muscleGroup: rec.group });
+        }
       }
     };
 
@@ -442,58 +390,95 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     };
   }, [mode, heightPx]);
 
-  // Reactively re-color 3D muscles when targeted primary/secondary muscles change
+  // Apply Transparent Exoskeleton + Vivid Selective Highlighting (Both MUSCLE & FAT modes!)
   useEffect(() => {
-    if (mode !== 'MUSCLE') return;
     const pSet = new Set(primaryMuscles);
     const sSet = new Set(secondaryMuscles.filter((m) => !pSet.has(m)));
+    const fatHighlightSet = new Set(
+      mode === 'FAT' ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : []
+    );
 
-    for (const { mesh, group } of muscleMeshesRef.current) {
+    for (const { mesh, rawName, group } of muscleMeshesRef.current) {
       const mat = mesh.material as THREE.MeshStandardMaterial;
       if (!mat) continue;
-      if (group && pSet.has(group)) {
+
+      const isDirectlyTapped = inspectedMeshName === rawName;
+
+      if (isDirectlyTapped) {
+        // Directly tapped single muscle pops in bright clinical gold-mint
+        mat.color.setHex(0x6ee7b7);
+        mat.emissive.setHex(0x22f39b);
+        mat.emissiveIntensity = 0.85;
+        mat.roughness = 0.25;
+        mat.transparent = false;
+        mat.opacity = 1.0;
+        mat.depthWrite = true;
+      } else if (mode === 'MUSCLE' && group && pSet.has(group)) {
+        // Primary workout focus: vivid solid glowing neon emerald inside transparent shell
         mat.color.setHex(0x22f39b);
         mat.emissive.setHex(0x10b981);
-        mat.emissiveIntensity = 0.62;
-        mat.roughness = 0.32;
-        mat.opacity = 1.0;
+        mat.emissiveIntensity = 0.72;
+        mat.roughness = 0.28;
         mat.transparent = false;
-      } else if (group && sSet.has(group)) {
+        mat.opacity = 1.0;
+        mat.depthWrite = true;
+      } else if (mode === 'MUSCLE' && group && sSet.has(group)) {
+        // Secondary synergist: luminous electric cyan inside transparent shell
         mat.color.setHex(0x38bdf8);
         mat.emissive.setHex(0x0284c7);
-        mat.emissiveIntensity = 0.42;
-        mat.roughness = 0.38;
-        mat.opacity = 0.96;
-        mat.transparent = false;
-      } else {
-        // Realistic dimmed anatomical muscle tissue (clinical burgundy-slate)
-        mat.color.setHex(0x3a2630);
-        mat.emissive.setHex(0x000000);
-        mat.emissiveIntensity = 0;
-        mat.roughness = 0.56;
-        mat.opacity = 0.88;
+        mat.emissiveIntensity = 0.55;
+        mat.roughness = 0.32;
         mat.transparent = true;
+        mat.opacity = 0.86;
+        mat.depthWrite = true;
+      } else if (mode === 'FAT' && group && fatHighlightSet.has(group)) {
+        // Highlighted InBody subcutaneous fat region over transparent muscle shell
+        mat.color.setHex(0xfbbf24);
+        mat.emissive.setHex(0xd97706);
+        mat.emissiveIntensity = 0.68;
+        mat.roughness = 0.3;
+        mat.transparent = true;
+        mat.opacity = 0.88;
+        mat.depthWrite = true;
+      } else {
+        // Transparent clinical muscular exoskeleton ("ghost glass" shell doctors/physios inspect through)
+        mat.color.setHex(mode === 'MUSCLE' ? 0x7dd3fc : 0x93c5fd);
+        mat.emissive.setHex(0x0f2942);
+        mat.emissiveIntensity = 0.32;
+        mat.roughness = 0.22;
+        mat.transparent = true;
+        mat.opacity = shellOpacity;
+        mat.depthWrite = false;
       }
       mat.needsUpdate = true;
     }
-  }, [mode, primaryKey, secondaryKey, loading]);
 
-  // Reactively highlight selected fat region & opacity in Fat Mode
-  useEffect(() => {
-    if (mode !== 'FAT') return;
-    for (const [key, mesh] of Object.entries(fatOverlaysRef.current)) {
-      const mat = mesh.material as THREE.MeshPhysicalMaterial;
-      if (!mat) continue;
-      const isSelected = key === selectedFatRegion;
-      mat.opacity = isSelected
-        ? Math.min(0.75, subcutaneousOpacity + 0.25)
-        : Math.max(0.08, subcutaneousOpacity * 0.42);
-      mat.emissiveIntensity = isSelected ? 0.55 : 0.12;
-      mat.needsUpdate = true;
+    // In FAT mode, illuminate internal Greater Omentum & Visceral Core brightly when VISCERAL is active
+    if (mode === 'FAT') {
+      const visceralActive = selectedFatRegion === 'VISCERAL';
+      for (const { mesh, kind } of visceralMeshesRef.current) {
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        if (!mat) continue;
+        if (kind === 'OMENTUM_VISCERAL_FAT') {
+          mat.color.setHex(visceralActive ? 0xfbbf24 : 0xf59e0b);
+          mat.emissive.setHex(visceralActive ? 0xf97316 : 0xb45309);
+          mat.emissiveIntensity = visceralActive ? 0.95 : 0.45;
+          mat.opacity = visceralActive ? 0.98 : 0.55;
+          mat.depthWrite = visceralActive;
+        } else {
+          mat.opacity = visceralActive ? 0.58 : 0.22;
+        }
+        mat.needsUpdate = true;
+      }
+      if (visceralCoreHaloRef.current) {
+        const hMat = visceralCoreHaloRef.current.material as THREE.MeshStandardMaterial;
+        hMat.opacity = visceralActive ? 0.44 : 0.16;
+        hMat.emissiveIntensity = visceralActive ? 0.85 : 0.3;
+        hMat.needsUpdate = true;
+      }
     }
-  }, [mode, selectedFatRegion, subcutaneousOpacity, loading]);
+  }, [mode, primaryKey, secondaryKey, selectedFatRegion, shellOpacity, inspectedMeshName, loading]);
 
-  // Toggle skeleton visibility
   useEffect(() => {
     if (skeletonGroupRef.current) {
       skeletonGroupRef.current.visible = showSkeleton;
@@ -521,7 +506,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             type="button"
             className={`cyber-toggle-btn ${showSkeleton ? 'active' : ''}`}
             onClick={() => setShowSkeleton((s) => !s)}
-            title="Toggle clinical skeletal bone reference layer"
+            title="Toggle optional skeletal bone layer inside muscle shell"
           >
             <Layers size={11} aria-hidden="true" /> Bones
           </button>
@@ -529,6 +514,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             type="button"
             className="cyber-toggle-btn"
             onClick={() => {
+              setInspectedMeshName(null);
               setInspectedLabel(null);
               applyCameraPreset('FRONT');
             }}
@@ -539,7 +525,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         </div>
       </div>
 
-      {/* 3D Interactive WebGL Viewport */}
+      {/* 3D Transparent Exoskeleton Viewport */}
       <div className="cyber-stage" style={{ margin: '0.2rem 0 0.55rem', padding: '0.2rem' }}>
         <span className="reticle tl" aria-hidden="true" />
         <span className="reticle tr" aria-hidden="true" />
@@ -572,7 +558,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
               borderRadius: 12,
             }}
           >
-            Loading Clinical 3D Anatomy Atlas (Z-Anatomy)...
+            Loading Transparent 3D Muscle Atlas...
           </div>
         )}
 
@@ -611,7 +597,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             style={{
               padding: '0.26rem 0.65rem',
               borderRadius: 999,
-              background: 'rgba(6, 11, 20, 0.82)',
+              background: 'rgba(6, 11, 20, 0.84)',
               border: '1px solid rgba(56, 189, 248, 0.35)',
               color: inspectedLabel ? '#22f39b' : '#94a3b8',
               fontSize: '0.72rem',
@@ -622,12 +608,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
             {inspectedLabel
               ? inspectedLabel
-              : 'Drag to rotate 360° · Pinch to zoom · Tap any muscle'}
+              : 'Transparent Muscle Shell · Drag 360° · Tap any muscle'}
           </span>
         </div>
       </div>
 
-      {/* Required CC-BY-SA Attribution (Z-Anatomy / BodyParts3D) */}
       <div style={{ fontSize: '0.67rem', color: '#64748b', textAlign: 'right', marginBottom: '0.25rem' }}>
         3D Clinical Model: Z-Anatomy (CC-BY-SA 4.0) &amp; BodyParts3D (DBCLS, CC-BY-SA 2.1 JP)
       </div>

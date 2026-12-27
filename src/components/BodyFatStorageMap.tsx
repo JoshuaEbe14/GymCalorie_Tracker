@@ -14,8 +14,8 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
   hasUploadedScan,
   onLoadSampleInBody,
 }) => {
-  const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id']>('VISCERAL');
-  const [fatOpacity, setFatOpacity] = useState(0.42);
+  const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id']>('TRUNK_SUBQ');
+  const [shellOpacity, setShellOpacity] = useState(0.18);
 
   const activeRegion =
     analysis.regions.find((r) => r.id === selectedRegionId) ?? analysis.regions[0];
@@ -62,33 +62,33 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
         )}
       </div>
 
-      {/* Real Clinical 3D Z-Anatomy Visceral Organs + Omentum + Subcutaneous Adipose Viewer */}
+      {/* Real Clinical 3D Transparent Muscle Exoskeleton + Highlighted Visceral & Subcutaneous Fat Regions */}
       <ClinicalAnatomy3D
         mode="FAT"
         selectedFatRegion={selectedRegionId}
         visceralFatAreaCm2={analysis.visceralFatAreaCm2}
-        subcutaneousOpacity={fatOpacity}
-        heightPx={355}
+        shellOpacity={shellOpacity}
+        heightPx={365}
         initialPreset="FRONT"
       />
 
-      {/* Clinical Layer X-Ray Opacity Control */}
+      {/* Transparent Muscle Exoskeleton Opacity Control */}
       <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.75rem' }}>
         <label htmlFor="fat-xray-slider" style={{ fontSize: '0.76rem', color: '#94a3b8', fontWeight: 600 }}>
-          Fat Layer X-Ray Opacity
+          Muscle Shell Transparency
         </label>
         <input
           id="fat-xray-slider"
           type="range"
-          min={0.12}
-          max={0.72}
-          step={0.05}
-          value={fatOpacity}
-          onChange={(e) => setFatOpacity(Number(e.target.value))}
+          min={0.08}
+          max={0.45}
+          step={0.02}
+          value={shellOpacity}
+          onChange={(e) => setShellOpacity(Number(e.target.value))}
           style={{ flex: 1, maxWidth: 180 }}
         />
         <span className="tabular" style={{ fontSize: '0.76rem', color: '#fbbf24', fontWeight: 700 }}>
-          {Math.round(fatOpacity * 100)}%
+          {Math.round(shellOpacity * 100)}%
         </span>
       </div>
 
