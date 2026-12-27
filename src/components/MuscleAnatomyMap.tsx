@@ -100,11 +100,11 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   return (
     <section className="cyber-hud-card" aria-label="Targeted Muscle Anatomy HUD">
       {/* Top HUD Header Bar */}
-      <div className="cyber-hud-top">
-        <div>
-          <div className="row" style={{ gap: '0.45rem' }}>
+      <div className="cyber-hud-top" style={{ flexWrap: 'wrap' }}>
+        <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+          <div className="row-wrap" style={{ gap: '0.4rem' }}>
             <h2 className="cyber-hud-title">Muscles</h2>
-            <span className="cyber-pill">
+            <span className="cyber-pill" style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               <Sparkles size={11} aria-hidden="true" />
               {selectedRingMuscle
                 ? `Inspecting: ${selectedRingMuscle.replace(/_/g, ' ')}`
@@ -116,7 +116,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
           </div>
         </div>
 
-        <div className="row" style={{ gap: '0.85rem' }}>
+        <div className="row" style={{ gap: '0.85rem', flexShrink: 0 }}>
           <div style={{ textAlign: 'right' }}>
             <div className="cyber-mini-label">BUILDING</div>
             <div className="cyber-stat-num cyber-green tabular">{buildingCount}</div>

@@ -283,7 +283,7 @@ export function analyzeBodyFatStorage(params: {
       : `Visceral fat (${vfa} cm²) is worth prioritizing — a steady 10–15% calorie deficit, high fiber (14g/1,000 kcal), and 2–3 weekly cardio sessions reduce visceral fat first.`;
 
   return {
-    sourceLabel: latestReport ? `${latestReport.device} 770 Scan` : 'Estimated from Biometrics (Upload InBody 770 for exact map)',
+    sourceLabel: latestReport ? `${latestReport.device} 770 Scan` : 'Biometric Estimate',
     scanDate: latestReport?.date ?? todayIso,
     totalFatMassKg,
     bodyFatPct,
