@@ -88,7 +88,7 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
         <LazyAnatomy3D
           mode="FAT"
           sex={sex}
-          visualStyle="XRAY"
+          visualStyle="HOLOGRAM"
           selectedFatRegion={selectedRegionId}
           visceralFatAreaCm2={analysis.visceralFatAreaCm2}
           shellOpacity={shellOpacity}

@@ -356,6 +356,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   >([]);
   const primaryGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
   const secondaryGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
+  const fatGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
   const hologramShellRef = useRef<THREE.Group | null>(null);
   const headMeshRef = useRef<THREE.Mesh | null>(null);
   const headRimRef = useRef<THREE.Mesh | null>(null);
@@ -370,9 +371,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   const [webglFailed, setWebglFailed] = useState(false);
   const [renderMode, setRenderMode] = useState<'3D' | '2D'>('3D');
   const [activeSex, setActiveSex] = useState<Sex>(sex);
-  const [visualStyle, setVisualStyle] = useState<AnatomyVisualStyle>(
-    mode === 'FAT' ? 'XRAY' : initialVisualStyle
-  );
+  const [visualStyle, setVisualStyle] = useState<AnatomyVisualStyle>(initialVisualStyle);
   const [loadedSourceLabel, setLoadedSourceLabel] = useState<string>('Z-Anatomy 3D');
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [activePreset, setActivePreset] = useState<CameraPreset>(initialPreset);
@@ -570,8 +569,10 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         const collected: typeof muscleMeshesRef.current = [];
         const primaryGlowMat = createMuscleGlowAuraMaterial(0x22f39b, 0.0085);
         const secondaryGlowMat = createMuscleGlowAuraMaterial(0x38bdf8, 0.006);
+        const fatGlowMat = createMuscleGlowAuraMaterial(0xfbbf24, 0.0085);
         primaryGlowMatRef.current = primaryGlowMat;
         secondaryGlowMatRef.current = secondaryGlowMat;
+        fatGlowMatRef.current = fatGlowMat;
 
         muscular.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
@@ -806,7 +807,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       mode === 'FAT' ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : []
     );
 
-    const showHologramRim = visualStyle === 'HOLOGRAM' && mode === 'MUSCLE';
+    const showHologramRim = visualStyle === 'HOLOGRAM';
     if (hologramShellRef.current) {
       hologramShellRef.current.visible = showHologramRim;
     }
@@ -884,16 +885,35 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           glowMesh.visible = true;
         }
       } else if (mode === 'FAT' && group && fatHighlightSet.has(group)) {
+        // Highlighted subcutaneous fat storage depot: vivid glowing amber-gold + world-space amber aura
         mat.color.setHex(0xfbbf24);
         mat.emissive.setHex(0xd97706);
-        mat.emissiveIntensity = 0.68;
+        mat.emissiveIntensity = 0.72;
         mat.roughness = 0.3;
-        mat.transparent = true;
-        mat.opacity = 0.88;
+        mat.transparent = false;
+        mat.opacity = 1.0;
         mat.depthWrite = true;
+        if (glowMesh) {
+          if (fatGlowMatRef.current) glowMesh.material = fatGlowMatRef.current;
+          glowMesh.visible = true;
+        }
+      } else if (
+        mode === 'FAT' &&
+        visualStyle === 'HOLOGRAM' &&
+        selectedFatRegion === 'VISCERAL' &&
+        group === 'ABS'
+      ) {
+        // Keep anterior abs translucent when inspecting deep internal Visceral Fat so core shines through!
+        mat.color.setHex(0x38bdf8);
+        mat.emissive.setHex(0x0f2942);
+        mat.emissiveIntensity = 0.3;
+        mat.roughness = 0.22;
+        mat.transparent = true;
+        mat.opacity = Math.min(0.28, Math.max(0.14, shellOpacity));
+        mat.depthWrite = false;
         if (glowMesh) glowMesh.visible = false;
-      } else if (visualStyle === 'HOLOGRAM' && mode === 'MUSCLE') {
-        // Deep sculpted matte charcoal unselected muscles inside the glowing blue silhouette
+      } else if (visualStyle === 'HOLOGRAM') {
+        // Deep sculpted matte charcoal unselected body inside the glowing blue silhouette (same in Workout & Diary!)
         mat.color.setHex(0x151c29);
         mat.emissive.setHex(0x070d18);
         mat.emissiveIntensity = 0.22;
@@ -986,7 +1006,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             Female
           </button>
 
-          {mode === 'MUSCLE' && !show2D && (
+          {!show2D && (
             <button
               type="button"
               className={`cyber-toggle-btn ${visualStyle === 'HOLOGRAM' ? 'active' : ''}`}
