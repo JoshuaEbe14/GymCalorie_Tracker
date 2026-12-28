@@ -23,7 +23,7 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
   onLoadSampleInBody,
 }) => {
   const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id']>('TRUNK_SUBQ');
-  const [shellOpacity, setShellOpacity] = useState(0.18);
+  const [shellOpacity, setShellOpacity] = useState(0.22);
 
   const activeRegion =
     analysis.regions.find((r) => r.id === selectedRegionId) ?? analysis.regions[0];
@@ -99,7 +99,7 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
           <LazyAnatomy3D
             mode="FAT"
             sex={sex}
-            visualStyle="HOLOGRAM"
+            visualStyle="XRAY"
             selectedFatRegion={selectedRegionId}
             visceralFatAreaCm2={analysis.visceralFatAreaCm2}
             shellOpacity={shellOpacity}

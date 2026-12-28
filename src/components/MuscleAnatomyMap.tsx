@@ -49,7 +49,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
 }) => {
   const [selectedRingMuscle, setSelectedRingMuscle] = useState<MuscleGroup | null>(null);
   const [tappedClinical, setTappedClinical] = useState<string | null>(null);
-  const [shellOpacity, setShellOpacity] = useState(0.18);
+  const [shellOpacity, setShellOpacity] = useState(0.22);
 
   const activePrimary = useMemo(
     () => (selectedRingMuscle ? [selectedRingMuscle] : primaryMuscles),
@@ -170,7 +170,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
           <LazyAnatomy3D
             mode="MUSCLE"
             sex={sex}
-            visualStyle="HOLOGRAM"
+            visualStyle="XRAY"
             primaryMuscles={activePrimary}
             secondaryMuscles={activeSecondary}
             shellOpacity={shellOpacity}

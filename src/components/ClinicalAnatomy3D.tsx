@@ -337,8 +337,8 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   secondaryMuscles = [],
   selectedFatRegion = 'VISCERAL',
   visceralFatAreaCm2 = 55,
-  shellOpacity = 0.18,
-  visualStyle: initialVisualStyle = 'HOLOGRAM',
+  shellOpacity = 0.22,
+  visualStyle: initialVisualStyle = 'XRAY',
   heightPx = 385,
   initialPreset = 'FRONT',
   onSelectStructure,
@@ -609,9 +609,9 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         });
         muscleMeshesRef.current = collected;
 
-        // Build Translucent Glowing Blue Fresnel Outer Hologram Shell (world-space thickness!)
+        // Build Translucent Glowing Blue Fresnel Outer Contour Shell (world-space thickness!)
         const holoShell = muscular.clone(true);
-        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.62, 0.009);
+        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.46, 0.008);
         holoShell.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
           if (!obj.visible) return;
@@ -807,18 +807,19 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       mode === 'FAT' ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : []
     );
 
-    const showHologramRim = visualStyle === 'HOLOGRAM';
+    const isSolidHologram = visualStyle === 'HOLOGRAM';
+    // Keep crisp translucent blue Fresnel rim outline visible in BOTH Transparent & Solid modes!
     if (hologramShellRef.current) {
-      hologramShellRef.current.visible = showHologramRim;
+      hologramShellRef.current.visible = true;
     }
     if (headRimRef.current) {
-      headRimRef.current.visible = showHologramRim;
+      headRimRef.current.visible = true;
     }
 
-    // Keep head material 100% consistent with the unselected body in Hologram, X-Ray & Fat modes!
+    // Keep head material 100% consistent with the unselected body in BOTH Transparent Mannequin & Solid modes!
     if (headMeshRef.current) {
       const hMat = headMeshRef.current.material as THREE.MeshStandardMaterial;
-      if (showHologramRim) {
+      if (isSolidHologram) {
         hMat.color.setHex(0x151c29);
         hMat.emissive.setHex(0x070d18);
         hMat.emissiveIntensity = 0.22;
@@ -828,9 +829,10 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         hMat.opacity = 1.0;
         hMat.depthWrite = true;
       } else {
-        hMat.color.setHex(mode === 'MUSCLE' ? 0x7dd3fc : 0x93c5fd);
+        // Transparent glass mannequin head matching the transparent body
+        hMat.color.setHex(0x60a5fa);
         hMat.emissive.setHex(0x0f2942);
-        hMat.emissiveIntensity = 0.32;
+        hMat.emissiveIntensity = 0.34;
         hMat.roughness = 0.22;
         hMat.metalness = 0.12;
         hMat.transparent = true;
@@ -923,11 +925,12 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = false;
       } else {
-        // Transparent glass exoskeleton (X-Ray / Fat Map inspection)
-        mat.color.setHex(mode === 'MUSCLE' ? 0x7dd3fc : 0x93c5fd);
+        // Transparent glass mannequin body (default on BOTH Workout & Diary pages!)
+        mat.color.setHex(0x60a5fa);
         mat.emissive.setHex(0x0f2942);
-        mat.emissiveIntensity = 0.32;
+        mat.emissiveIntensity = 0.34;
         mat.roughness = 0.22;
+        mat.metalness = 0.12;
         mat.transparent = true;
         mat.opacity = shellOpacity;
         mat.depthWrite = false;
@@ -1009,11 +1012,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           {!show2D && (
             <button
               type="button"
-              className={`cyber-toggle-btn ${visualStyle === 'HOLOGRAM' ? 'active' : ''}`}
-              onClick={() => setVisualStyle((v) => (v === 'HOLOGRAM' ? 'XRAY' : 'HOLOGRAM'))}
-              title="Toggle Hologram Glow Shell vs Transparent X-Ray"
+              className={`cyber-toggle-btn ${visualStyle === 'XRAY' ? 'active' : ''}`}
+              onClick={() => setVisualStyle((v) => (v === 'XRAY' ? 'HOLOGRAM' : 'XRAY'))}
+              title="Toggle Transparent Glass Mannequin vs Solid Dark Shell"
             >
-              {visualStyle === 'HOLOGRAM' ? 'Hologram' : 'X-Ray'}
+              {visualStyle === 'XRAY' ? 'Transparent' : 'Solid'}
             </button>
           )}
 
@@ -1132,7 +1135,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
               <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
               {inspectedLabel
                 ? inspectedLabel
-                : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Fresnel Hologram · Drag 360° · Tap any muscle`}
+                : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Transparent Mannequin · Drag 360° · Tap any muscle`}
             </span>
           </div>
         </div>

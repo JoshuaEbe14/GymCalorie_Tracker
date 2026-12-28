@@ -384,10 +384,10 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
             <LazyAnatomy3D
               mode="MUSCLE"
               sex={sex}
-              visualStyle="HOLOGRAM"
+              visualStyle="XRAY"
               primaryMuscles={exercise.primaryMuscles}
               secondaryMuscles={exercise.secondaryMuscles}
-              shellOpacity={0.18}
+              shellOpacity={0.22}
               heightPx={240}
               initialPreset={initialPreset}
             />
