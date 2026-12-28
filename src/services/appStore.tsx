@@ -70,6 +70,30 @@ export interface SmartwatchConnection {
   dailyStepGoal: number;
 }
 
+export type DashboardWidgetId =
+  | 'kpi_strip'
+  | 'weekly_calendar'
+  | 'energy_macros'
+  | 'workout_vitals'
+  | 'habits_hydration'
+  | 'activity_ledger';
+
+export interface DashboardWidgetPref {
+  id: DashboardWidgetId;
+  label: string;
+  sourceTag: string;
+  visible: boolean;
+}
+
+export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetPref[] = [
+  { id: 'kpi_strip', label: 'Daily KPI Bento Strip', sourceTag: 'Kinora', visible: true },
+  { id: 'weekly_calendar', label: '7-Day Schedule & Recovery', sourceTag: 'Hollina / Learnio', visible: true },
+  { id: 'energy_macros', label: 'Energy, Macros & AI Quick-Ask', sourceTag: 'Kinora + Admin 2', visible: true },
+  { id: 'workout_vitals', label: 'Next Workout & Multi-Range Chart', sourceTag: 'Kinora + Financial', visible: true },
+  { id: 'habits_hydration', label: 'Hydration & Daily Habits', sourceTag: 'Kinora + Admin 2', visible: true },
+  { id: 'activity_ledger', label: 'Unified Activity Ledger', sourceTag: 'Financial', visible: true },
+];
+
 export interface PersistedAppState {
   profile: UserProfile;
   selfReportedBodyType?: BodyTypePhenotype;
@@ -104,6 +128,10 @@ export interface PersistedAppState {
   dismissedProactiveIds: string[];
   aiQuota: AIQuotaState;
   socialSquad: WeeklySquadState;
+  hydrationByDate: Record<string, number>;
+  hydrationGoalMl: number;
+  completedDailyTasks: Record<string, string[]>;
+  dashboardWidgets: DashboardWidgetPref[];
   themeOverride: 'system' | 'light' | 'dark';
   syncServerUrl: string;
   lastSyncedAt?: string;
@@ -629,6 +657,10 @@ function buildStarterState(): PersistedAppState {
       photoCallsLimit: 15,
     },
     socialSquad: createStarterSquad(profile.displayName, profile.gamificationSettings.currentStreakDays, 2),
+    hydrationByDate: { [today]: 1500 },
+    hydrationGoalMl: 2500,
+    completedDailyTasks: { [today]: ['task-breakfast'] },
+    dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS.map((w) => ({ ...w })),
     themeOverride: 'system',
     syncServerUrl: 'http://localhost:8787',
   };
@@ -646,6 +678,7 @@ export interface AppContextValue {
   activeGym: GymProfile;
   todayLogs: FoodLogEntry[];
   todayTotals: { kcal: number; proteinG: number; fatG: number; carbG: number; fiberG: number };
+  todayHydrationMl: number;
   allFoods: FoodItem[];
   whyDrawerOpen: boolean;
   openWhyDrawer: (decisionId?: string) => void;
@@ -731,6 +764,12 @@ export interface AppContextValue {
   updateSocialSquad: (patch: Partial<WeeklySquadState>) => void;
   setSquadMetric: (metric: EffortMetricKey) => void;
   sendSquadReaction: (memberId: string, reaction: string) => void;
+  addHydration: (deltaMl: number) => void;
+  setHydrationGoal: (goalMl: number) => void;
+  toggleDailyTask: (taskId: string) => void;
+  toggleDashboardWidget: (id: DashboardWidgetId) => void;
+  moveDashboardWidget: (id: DashboardWidgetId, direction: 'UP' | 'DOWN') => void;
+  resetDashboardWidgets: () => void;
   addCoachMemory: (category: MemoryCategory, factText: string) => void;
   updateCoachMemory: (memoryId: string, factText: string) => void;
   deleteCoachMemory: (memoryId: string) => void;
@@ -787,6 +826,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? saved.aiQuota
               : starter.aiQuota,
           socialSquad: saved.socialSquad ?? starter.socialSquad,
+          hydrationByDate: saved.hydrationByDate ?? starter.hydrationByDate,
+          hydrationGoalMl: saved.hydrationGoalMl ?? starter.hydrationGoalMl,
+          completedDailyTasks: saved.completedDailyTasks ?? starter.completedDailyTasks,
+          dashboardWidgets:
+            saved.dashboardWidgets && saved.dashboardWidgets.length > 0
+              ? saved.dashboardWidgets
+              : starter.dashboardWidgets,
         });
       }
       if (active) setLoaded(true);
@@ -2465,6 +2511,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, []);
 
+  const todayHydrationMl = state.hydrationByDate[todayIso] ?? 0;
+
+  const addHydration = useCallback(
+    (deltaMl: number) => {
+      setState((prev) => {
+        const current = prev.hydrationByDate[todayIso] ?? 0;
+        const next = Math.max(0, Math.min(8000, current + deltaMl));
+        return {
+          ...prev,
+          hydrationByDate: { ...prev.hydrationByDate, [todayIso]: next },
+        };
+      });
+    },
+    [todayIso]
+  );
+
+  const setHydrationGoal = useCallback((goalMl: number) => {
+    setState((prev) => ({
+      ...prev,
+      hydrationGoalMl: Math.max(1000, Math.min(6000, Math.round(goalMl))),
+    }));
+  }, []);
+
+  const toggleDailyTask = useCallback(
+    (taskId: string) => {
+      setState((prev) => {
+        const list = prev.completedDailyTasks[todayIso] ?? [];
+        const next = list.includes(taskId)
+          ? list.filter((id) => id !== taskId)
+          : [...list, taskId];
+        return {
+          ...prev,
+          completedDailyTasks: { ...prev.completedDailyTasks, [todayIso]: next },
+        };
+      });
+    },
+    [todayIso]
+  );
+
+  const toggleDashboardWidget = useCallback((id: DashboardWidgetId) => {
+    setState((prev) => ({
+      ...prev,
+      dashboardWidgets: prev.dashboardWidgets.map((w) =>
+        w.id === id ? { ...w, visible: !w.visible } : w
+      ),
+    }));
+  }, []);
+
+  const moveDashboardWidget = useCallback((id: DashboardWidgetId, direction: 'UP' | 'DOWN') => {
+    setState((prev) => {
+      const idx = prev.dashboardWidgets.findIndex((w) => w.id === id);
+      if (idx === -1) return prev;
+      const target = direction === 'UP' ? idx - 1 : idx + 1;
+      if (target < 0 || target >= prev.dashboardWidgets.length) return prev;
+      const copy = [...prev.dashboardWidgets];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return { ...prev, dashboardWidgets: copy };
+    });
+  }, []);
+
+  const resetDashboardWidgets = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS.map((w) => ({ ...w })),
+    }));
+    notify('Dashboard layout reset to default.');
+  }, [notify]);
+
   const value: AppContextValue = {
     state,
     loaded,
@@ -2477,6 +2592,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeGym,
     todayLogs,
     todayTotals,
+    todayHydrationMl,
     allFoods,
     whyDrawerOpen,
     openWhyDrawer,
@@ -2531,6 +2647,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateSocialSquad,
     setSquadMetric,
     sendSquadReaction,
+    addHydration,
+    setHydrationGoal,
+    toggleDailyTask,
+    toggleDashboardWidget,
+    moveDashboardWidget,
+    resetDashboardWidgets,
     addCoachMemory,
     updateCoachMemory,
     deleteCoachMemory,
