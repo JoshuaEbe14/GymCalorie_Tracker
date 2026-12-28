@@ -1,18 +1,21 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { Flame, ScanLine, ShieldCheck } from 'lucide-react';
 import type { BodyFatDistributionRegion, BodyFatStorageAnalysis } from '../domain/nutritionQuality';
+import type { Sex } from '../domain/types';
 
 const LazyAnatomy3D = lazy(() =>
   import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
 );
 
 interface BodyFatStorageMapProps {
+  sex?: Sex;
   analysis: BodyFatStorageAnalysis;
   hasUploadedScan: boolean;
   onLoadSampleInBody: () => void;
 }
 
 export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
+  sex = 'MALE',
   analysis,
   hasUploadedScan,
   onLoadSampleInBody,
@@ -84,6 +87,8 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
       >
         <LazyAnatomy3D
           mode="FAT"
+          sex={sex}
+          visualStyle="XRAY"
           selectedFatRegion={selectedRegionId}
           visceralFatAreaCm2={analysis.visceralFatAreaCm2}
           shellOpacity={shellOpacity}

@@ -16,7 +16,7 @@ import {
   getInjuryWarningForExercise,
   type DemoMotionPattern,
 } from '../domain/exerciseDemos';
-import type { EquipmentType, Exercise, InjuryRecord, MuscleGroup } from '../domain/types';
+import type { EquipmentType, Exercise, InjuryRecord, MuscleGroup, Sex } from '../domain/types';
 import type { CameraPreset } from './ClinicalAnatomy3D';
 import { ModalDialog } from './ModalDialog';
 
@@ -25,6 +25,7 @@ const LazyAnatomy3D = lazy(() =>
 );
 
 interface ExerciseDemoModalProps {
+  sex?: Sex;
   exercise: Exercise | null;
   injuries: InjuryRecord[];
   availableEquipment: EquipmentType[];
@@ -121,6 +122,7 @@ const MotionLoopPreview: React.FC<{ pattern: DemoMotionPattern; tempoLabel: stri
 };
 
 export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
+  sex = 'MALE',
   exercise,
   injuries,
   availableEquipment,
@@ -381,6 +383,8 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
           >
             <LazyAnatomy3D
               mode="MUSCLE"
+              sex={sex}
+              visualStyle="HOLOGRAM"
               primaryMuscles={exercise.primaryMuscles}
               secondaryMuscles={exercise.secondaryMuscles}
               shellOpacity={0.18}

@@ -471,6 +471,7 @@ export const TrainingView: React.FC = () => {
 
           {/* Cyber-Anatomical Glowing Muscle Focus HUD */}
           <MuscleAnatomyMap
+            sex={state.profile.sex}
             primaryMuscles={hudMuscleFocus.primary}
             secondaryMuscles={hudMuscleFocus.secondary}
             weeklySetsPerMuscle={plan.weeklySetsPerMuscle}
@@ -1562,6 +1563,7 @@ export const TrainingView: React.FC = () => {
 
       {/* 1-Tap Exercise Demo & Technique Sheet (Licensed Clip + Static 3D Muscle Highlight + Cues + Injury Swap) */}
       <ExerciseDemoModal
+        sex={state.profile.sex}
         exercise={demoExerciseId ? EXERCISE_LIBRARY.find((e) => e.id === demoExerciseId) ?? null : null}
         injuries={state.injuries}
         availableEquipment={activeGym.equipment.map((e) => e.type)}

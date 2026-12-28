@@ -9,19 +9,24 @@ import {
   formatClinicalAnatomyLabel,
   isObstructiveConnectiveMesh,
   mapAnatomyNameToMuscleGroup,
+  resolveAnatomyModelSpec,
 } from '../domain/anatomyMapper';
 import type { BodyFatDistributionRegion } from '../domain/nutritionQuality';
-import type { MuscleGroup } from '../domain/types';
+import type { MuscleGroup, Sex } from '../domain/types';
+import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
 export type CameraPreset = 'FRONT' | 'BACK' | 'LEFT' | 'RIGHT' | 'UPPER' | 'LOWER';
+export type AnatomyVisualStyle = 'HOLOGRAM' | 'XRAY';
 
 interface ClinicalAnatomy3DProps {
   mode: 'MUSCLE' | 'FAT';
+  sex?: Sex;
   primaryMuscles?: MuscleGroup[];
   secondaryMuscles?: MuscleGroup[];
   selectedFatRegion?: BodyFatDistributionRegion['id'];
   visceralFatAreaCm2?: number;
   shellOpacity?: number;
+  visualStyle?: AnatomyVisualStyle;
   heightPx?: number;
   initialPreset?: CameraPreset;
   onSelectStructure?: (info: { clinicalName: string; muscleGroup: MuscleGroup | null }) => void;
@@ -48,18 +53,23 @@ function getSharedGltfLoader(): GLTFLoader {
   return loader;
 }
 
-const glbCache = new Map<string, Promise<THREE.Group>>();
+interface CachedGltfAsset {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
 
-function loadCachedGlb(url: string): Promise<THREE.Group> {
+const glbCache = new Map<string, Promise<CachedGltfAsset>>();
+
+function loadCachedGlb(url: string): Promise<CachedGltfAsset> {
   const existing = glbCache.get(url);
   if (existing) {
-    return existing.then((g) => g.clone(true));
+    return existing.then((a) => ({ scene: a.scene.clone(true), animations: a.animations }));
   }
   const loader = getSharedGltfLoader();
-  const p = new Promise<THREE.Group>((resolve, reject) => {
+  const p = new Promise<CachedGltfAsset>((resolve, reject) => {
     loader.load(
       url,
-      (gltf) => resolve(gltf.scene),
+      (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations ?? [] }),
       undefined,
       (err) => {
         glbCache.delete(url);
@@ -68,16 +78,166 @@ function loadCachedGlb(url: string): Promise<THREE.Group> {
     );
   });
   glbCache.set(url, p);
-  return p.then((g) => g.clone(true));
+  return p.then((a) => ({ scene: a.scene.clone(true), animations: a.animations }));
+}
+
+/**
+ * Custom GLSL Fresnel Holographic Outer Shell Shader — produces the translucent
+ * glowing blue body contour around the muscles (matching the holographic silhouette look).
+ */
+function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.62): THREE.ShaderMaterial {
+  const col = new THREE.Color(glowColorHex);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uRimStrength: { value: rimStrength },
+      uInflate: { value: 0.011 },
+    },
+    vertexShader: `
+      uniform float uInflate;
+      varying vec3 vNormalWorld;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 displaced = position + normal * uInflate;
+        vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
+        vNormalWorld = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uRimStrength;
+      varying vec3 vNormalWorld;
+      varying vec3 vViewDir;
+      void main() {
+        float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
+        float fresnel = pow(1.0 - ndotv, 2.15);
+        float alpha = clamp(0.03 + fresnel * uRimStrength, 0.0, 0.72);
+        gl_FragColor = vec4(uColor * (0.6 + fresnel * 0.9), alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+  });
+}
+
+/**
+ * Additive Neon Aura Material cloned onto highlighted primary muscles so they
+ * emit a soft neon-emerald outer glow matching the reference screenshot.
+ */
+function createMuscleGlowAuraMaterial(colorHex: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uInflate: { value: 0.0065 },
+    },
+    vertexShader: `
+      uniform float uInflate;
+      varying vec3 vNormalWorld;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 displaced = position + normal * uInflate;
+        vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
+        vNormalWorld = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying vec3 vNormalWorld;
+      varying vec3 vViewDir;
+      void main() {
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalWorld), normalize(vViewDir))), 1.55);
+        float alpha = clamp(0.12 + fresnel * 0.48, 0.0, 0.6);
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+  });
+}
+
+/**
+ * Applies smooth, anatomically calibrated female body proportions (narrower biacromial
+ * shoulder breadth, narrower waist, proportionally wider pelvis/hips, slightly sleeker stature)
+ * to a cloned mesh when using the open-source fallback GLB (until a purchased female GLB is dropped
+ * into `/public/models/female/muscular.glb`).
+ */
+function applyFemaleAnatomicalMorph(root: THREE.Group): void {
+  root.updateMatrixWorld(true);
+  const fullBox = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  fullBox.getSize(size);
+  fullBox.getCenter(center);
+
+  // Detect vertical axis (Z-Anatomy GLB is sometimes Z-up before rotation)
+  const zUp = size.z > size.y * 1.2;
+  const minH = zUp ? fullBox.min.z : fullBox.min.y;
+  const spanH = Math.max(0.001, zUp ? size.z : size.y);
+
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const v = new THREE.Vector3();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    // Clone geometry so cached male asset is never mutated
+    const geom = obj.geometry.clone();
+    const pos = geom.attributes.position;
+    if (!pos) return;
+
+    const toRoot = new THREE.Matrix4().multiplyMatrices(invRoot, obj.matrixWorld);
+    const fromRoot = new THREE.Matrix4().copy(toRoot).invert();
+
+    for (let i = 0; i < pos.count; i += 1) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(toRoot);
+      const hVal = zUp ? v.z : v.y;
+      const t = Math.max(0, Math.min(1, (hVal - minH) / spanH)); // 0=feet, 1=head
+
+      // Smooth Gaussian height-band curves for authentic female skeletal/muscular contour
+      const shoulderBand = Math.exp(-Math.pow((t - 0.79) / 0.11, 2));
+      const waistBand = Math.exp(-Math.pow((t - 0.61) / 0.08, 2));
+      const hipBand = Math.exp(-Math.pow((t - 0.49) / 0.09, 2));
+      const chestBand = Math.exp(-Math.pow((t - 0.71) / 0.07, 2));
+
+      const scaleX = 0.94 - 0.11 * shoulderBand - 0.12 * waistBand + 0.14 * hipBand;
+      const scaleDepth = 0.94 - 0.06 * shoulderBand - 0.08 * waistBand + 0.09 * hipBand + 0.05 * chestBand;
+
+      v.x = center.x + (v.x - center.x) * scaleX;
+      if (zUp) {
+        v.y = center.y + (v.y - center.y) * scaleDepth;
+      } else {
+        v.z = center.z + (v.z - center.z) * scaleDepth;
+      }
+
+      v.applyMatrix4(fromRoot);
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+
+    pos.needsUpdate = true;
+    geom.computeVertexNormals();
+    obj.geometry = geom;
+  });
+
+  // Slightly sleeker overall female stature proportion
+  root.scale.multiplyScalar(0.96);
 }
 
 export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   mode,
+  sex = 'MALE',
   primaryMuscles = [],
   secondaryMuscles = [],
   selectedFatRegion = 'VISCERAL',
   visceralFatAreaCm2 = 55,
   shellOpacity = 0.18,
+  visualStyle: initialVisualStyle = 'HOLOGRAM',
   heightPx = 385,
   initialPreset = 'FRONT',
   onSelectStructure,
@@ -85,18 +245,38 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const muscleMeshesRef = useRef<Array<{ mesh: THREE.Mesh; rawName: string; group: MuscleGroup | null }>>([]);
+  const muscleMeshesRef = useRef<
+    Array<{
+      mesh: THREE.Mesh;
+      glowMesh: THREE.Mesh | null;
+      rawName: string;
+      group: MuscleGroup | null;
+    }>
+  >([]);
+  const hologramShellRef = useRef<THREE.Group | null>(null);
   const skeletonGroupRef = useRef<THREE.Group | null>(null);
-  const visceralMeshesRef = useRef<Array<{ mesh: THREE.Mesh; kind: 'OMENTUM_VISCERAL_FAT' | 'ABDOMINAL_ORGAN' | 'OTHER' }>>([]);
+  const visceralMeshesRef = useRef<
+    Array<{ mesh: THREE.Mesh; kind: 'OMENTUM_VISCERAL_FAT' | 'ABDOMINAL_ORGAN' | 'OTHER' }>
+  >([]);
   const visceralCoreHaloRef = useRef<THREE.Mesh | null>(null);
   const raycasterRef = useRef(new THREE.Raycaster());
 
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showSkeleton, setShowSkeleton] = useState(false); // Pure transparent muscle exoskeleton by default!
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [renderMode, setRenderMode] = useState<'3D' | '2D'>('3D');
+  const [activeSex, setActiveSex] = useState<Sex>(sex);
+  const [visualStyle, setVisualStyle] = useState<AnatomyVisualStyle>(
+    mode === 'FAT' ? 'XRAY' : initialVisualStyle
+  );
+  const [loadedSourceLabel, setLoadedSourceLabel] = useState<string>('Z-Anatomy 3D');
+  const [showSkeleton, setShowSkeleton] = useState(false);
   const [activePreset, setActivePreset] = useState<CameraPreset>(initialPreset);
   const [inspectedMeshName, setInspectedMeshName] = useState<string | null>(null);
   const [inspectedLabel, setInspectedLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveSex(sex);
+  }, [sex]);
 
   const primaryKey = primaryMuscles.join(',');
   const secondaryKey = secondaryMuscles.join(',');
@@ -122,11 +302,17 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   };
 
   useEffect(() => {
+    if (renderMode === '2D') return;
     const container = mountRef.current;
     if (!container) return;
 
     let disposed = false;
     let rafId = 0;
+    let mixer: THREE.AnimationMixer | null = null;
+    const clock = new THREE.Clock();
+
+    setLoading(true);
+    setWebglFailed(false);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -137,7 +323,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         preserveDrawingBuffer: true,
       });
     } catch {
-      setErrorMsg('WebGL is unavailable on this browser.');
+      setWebglFailed(true);
       setLoading(false);
       return;
     }
@@ -147,7 +333,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.22;
+    renderer.toneMappingExposure = 1.24;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -166,29 +352,29 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    // Clinical hologram lighting setup
-    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x0b1324, 1.15);
+    // Studio Hologram Lighting (dark dramatic base + crisp cyan & emerald rim lights)
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x070c17, 1.1);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.75);
-    keyLight.position.set(2.2, 3.0, 3.2);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
+    keyLight.position.set(2.0, 2.8, 3.0);
     scene.add(keyLight);
 
-    const sideCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.05);
-    sideCyanLight.position.set(-2.6, 1.5, -1.8);
+    const sideCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.25);
+    sideCyanLight.position.set(-2.6, 1.6, -1.6);
     scene.add(sideCyanLight);
 
-    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b, 0.9);
-    rimLight.position.set(0.4, 2.2, -3.2);
+    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b, 1.05);
+    rimLight.position.set(0.4, 2.0, -3.1);
     scene.add(rimLight);
 
-    // Subtle clinical circular scanner ring under feet
+    // Scanner ring under feet
     const floorRing = new THREE.Mesh(
       new THREE.RingGeometry(0.42, 0.445, 64),
       new THREE.MeshBasicMaterial({
         color: mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b,
         transparent: true,
-        opacity: 0.3,
+        opacity: 0.32,
         side: THREE.DoubleSide,
       })
     );
@@ -199,15 +385,44 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     const rootPivot = new THREE.Group();
     scene.add(rootPivot);
 
-    const loads: Array<Promise<THREE.Group | null>> = [
-      loadCachedGlb('/models/muscular.glb'),
+    const modelSpec = resolveAnatomyModelSpec(activeSex);
+
+    // Try commercial Male/Female GLB first (CGTrader/TurboSquid drop-in), fallback seamlessly to Z-Anatomy
+    const loadMuscularAsset = async (): Promise<{
+      asset: CachedGltfAsset;
+      usedCommercial: boolean;
+    }> => {
+      try {
+        const commercial = await loadCachedGlb(modelSpec.commercialUrl);
+        return { asset: commercial, usedCommercial: true };
+      } catch {
+        const fallback = await loadCachedGlb(modelSpec.fallbackUrl);
+        return { asset: fallback, usedCommercial: false };
+      }
+    };
+
+    Promise.all([
+      loadMuscularAsset(),
       loadCachedGlb('/models/skeletal.glb').catch(() => null),
       mode === 'FAT' ? loadCachedGlb('/models/visceral.glb').catch(() => null) : Promise.resolve(null),
-    ];
+    ])
+      .then(([{ asset, usedCommercial }, skeletalAsset, visceralAsset]) => {
+        if (disposed || !asset?.scene) return;
 
-    Promise.all(loads)
-      .then(([muscular, skeletal, visceral]) => {
-        if (disposed || !muscular) return;
+        const muscular = asset.scene;
+        const isFemaleFallback = !usedCommercial && modelSpec.applyFemaleMorphOnFallback;
+
+        if (isFemaleFallback) {
+          applyFemaleAnatomicalMorph(muscular);
+        }
+
+        setLoadedSourceLabel(
+          usedCommercial
+            ? `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Pro 3D Pack (GLB)`
+            : activeSex === 'FEMALE'
+              ? 'Female 3D Anatomy (Proportioned) · Drop-In Ready'
+              : 'Male 3D Anatomy · Z-Anatomy'
+        );
 
         const box = new THREE.Box3().setFromObject(muscular);
         const size = new THREE.Vector3();
@@ -219,7 +434,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         const scale = 1.8 / maxDim;
 
         const alignLayer = (grp: THREE.Group) => {
-          grp.scale.setScalar(scale);
+          grp.scale.multiplyScalar(scale);
           grp.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
           if (size.z > size.y * 1.2) {
             grp.rotation.x = -Math.PI / 2;
@@ -227,8 +442,25 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           rootPivot.add(grp);
         };
 
-        // 1. Transparent Clinical Muscular Exoskeleton Shell
-        const collected: Array<{ mesh: THREE.Mesh; rawName: string; group: MuscleGroup | null }> = [];
+        // Build Translucent Glowing Blue Fresnel Outer Hologram Shell (like user's reference screenshot!)
+        const holoShell = muscular.clone(true);
+        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.58);
+        holoShell.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          const rawName = obj.name || obj.parent?.name || '';
+          if (isObstructiveConnectiveMesh(rawName)) {
+            obj.visible = false;
+            return;
+          }
+          obj.material = fresnelMat;
+          obj.raycast = () => undefined; // Never intercept clicks meant for inner muscles
+        });
+        hologramShellRef.current = holoShell;
+
+        // 1. Sculpted Muscle Meshes + Optional Neon Glow Aura Clones
+        const collected: typeof muscleMeshesRef.current = [];
+        const glowAuraMat = createMuscleGlowAuraMaterial(0x22f39b);
+
         muscular.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
           const rawName = obj.name || obj.parent?.name || '';
@@ -238,22 +470,40 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           }
           const group = mapAnatomyNameToMuscleGroup(rawName);
           obj.material = new THREE.MeshStandardMaterial({
-            color: 0x7dd3fc,
-            emissive: 0x164e63,
-            emissiveIntensity: 0.28,
-            roughness: 0.25,
-            metalness: 0.12,
-            transparent: true,
-            opacity: shellOpacity,
-            depthWrite: false,
+            color: 0x1b2333,
+            emissive: 0x0b1322,
+            emissiveIntensity: 0.25,
+            roughness: 0.45,
+            metalness: 0.14,
           });
-          collected.push({ mesh: obj, rawName, group });
+
+          // Create lightweight additive neon aura mesh for highlighted muscles
+          let glowMesh: THREE.Mesh | null = null;
+          if (group) {
+            glowMesh = new THREE.Mesh(obj.geometry, glowAuraMat);
+            glowMesh.visible = false;
+            glowMesh.raycast = () => undefined;
+            obj.add(glowMesh);
+          }
+
+          collected.push({ mesh: obj, glowMesh, rawName, group });
         });
         muscleMeshesRef.current = collected;
-        alignLayer(muscular);
 
-        // 2. Optional Skeletal Reference (off by default so pure transparent muscle exoskeleton shines)
-        if (skeletal) {
+        alignLayer(muscular);
+        alignLayer(holoShell);
+
+        // Support embedded animations automatically if a rigged commercial GLB is dropped in
+        if (asset.animations && asset.animations.length > 0) {
+          mixer = new THREE.AnimationMixer(muscular);
+          const action = mixer.clipAction(asset.animations[0]);
+          action.play();
+        }
+
+        // 2. Optional Skeletal Layer
+        if (skeletalAsset?.scene) {
+          const skeletal = skeletalAsset.scene;
+          if (isFemaleFallback) applyFemaleAnatomicalMorph(skeletal);
           skeletal.traverse((obj) => {
             if (!(obj instanceof THREE.Mesh)) return;
             obj.material = new THREE.MeshStandardMaterial({
@@ -270,10 +520,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           alignLayer(skeletal);
         }
 
-        // 3. Visceral Organs + Greater Omentum Adipose Core (Food / Fat Storage Mode)
+        // 3. Visceral Organs & Fat Core (Food / Fat Mode)
         if (mode === 'FAT') {
           const vMeshes: typeof visceralMeshesRef.current = [];
-          if (visceral) {
+          if (visceralAsset?.scene) {
+            const visceral = visceralAsset.scene;
             visceral.traverse((obj) => {
               if (!(obj instanceof THREE.Mesh)) return;
               const rawName = obj.name || obj.parent?.name || '';
@@ -297,7 +548,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             alignLayer(visceral);
           }
 
-          // Deep abdominal visceral fat core halo scaled to user's InBody 770 VFA cm^2
           const vfaScale = Math.min(1.35, Math.max(0.72, visceralFatAreaCm2 / 65));
           const halo = new THREE.Mesh(
             new THREE.SphereGeometry(0.11, 32, 24),
@@ -322,14 +572,14 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         setLoading(false);
       })
       .catch((err) => {
-        console.error('ClinicalAnatomy3D load error:', err);
+        console.error('Anatomy3D load error:', err);
         if (!disposed) {
-          setErrorMsg('Could not load 3D anatomy model.');
+          setWebglFailed(true);
           setLoading(false);
         }
       });
 
-    // Click / Tap Raycasting: highlight & name any individual muscle on the transparent exoskeleton
+    // Click / Tap Raycasting
     let pointerDownPos = { x: 0, y: 0 };
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -374,6 +624,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     const animate = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(animate);
+      if (mixer) mixer.update(clock.getDelta());
       controls.update();
       renderer.render(scene, camera);
     };
@@ -388,9 +639,9 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       controls.dispose();
       renderer.dispose();
     };
-  }, [mode, heightPx]);
+  }, [mode, activeSex, heightPx, renderMode]);
 
-  // Apply Transparent Exoskeleton + Vivid Selective Highlighting (Both MUSCLE & FAT modes!)
+  // Apply Hologram (Dark Charcoal + Translucent Blue Fresnel Shell + Glowing Emerald Muscles) vs X-Ray Mode
   useEffect(() => {
     const pSet = new Set(primaryMuscles);
     const sSet = new Set(secondaryMuscles.filter((m) => !pSet.has(m)));
@@ -398,41 +649,46 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       mode === 'FAT' ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : []
     );
 
-    for (const { mesh, rawName, group } of muscleMeshesRef.current) {
+    if (hologramShellRef.current) {
+      hologramShellRef.current.visible = visualStyle === 'HOLOGRAM' && mode === 'MUSCLE';
+    }
+
+    for (const { mesh, glowMesh, rawName, group } of muscleMeshesRef.current) {
       const mat = mesh.material as THREE.MeshStandardMaterial;
       if (!mat) continue;
 
       const isDirectlyTapped = inspectedMeshName === rawName;
 
       if (isDirectlyTapped) {
-        // Directly tapped single muscle pops in bright clinical gold-mint
         mat.color.setHex(0x6ee7b7);
         mat.emissive.setHex(0x22f39b);
-        mat.emissiveIntensity = 0.85;
+        mat.emissiveIntensity = 0.92;
         mat.roughness = 0.25;
         mat.transparent = false;
         mat.opacity = 1.0;
         mat.depthWrite = true;
+        if (glowMesh) glowMesh.visible = true;
       } else if (mode === 'MUSCLE' && group && pSet.has(group)) {
-        // Primary workout focus: vivid solid glowing neon emerald inside transparent shell
-        mat.color.setHex(0x22f39b);
+        // Primary targeted muscle: vivid glowing neon emerald + outer green aura
+        mat.color.setHex(0x34f5a4);
         mat.emissive.setHex(0x10b981);
-        mat.emissiveIntensity = 0.72;
-        mat.roughness = 0.28;
+        mat.emissiveIntensity = 0.85;
+        mat.roughness = 0.3;
         mat.transparent = false;
         mat.opacity = 1.0;
         mat.depthWrite = true;
+        if (glowMesh) glowMesh.visible = visualStyle === 'HOLOGRAM';
       } else if (mode === 'MUSCLE' && group && sSet.has(group)) {
-        // Secondary synergist: luminous electric cyan inside transparent shell
+        // Secondary synergist: luminous cyan-blue
         mat.color.setHex(0x38bdf8);
         mat.emissive.setHex(0x0284c7);
-        mat.emissiveIntensity = 0.55;
+        mat.emissiveIntensity = 0.58;
         mat.roughness = 0.32;
         mat.transparent = true;
-        mat.opacity = 0.86;
+        mat.opacity = 0.88;
         mat.depthWrite = true;
+        if (glowMesh) glowMesh.visible = false;
       } else if (mode === 'FAT' && group && fatHighlightSet.has(group)) {
-        // Highlighted InBody subcutaneous fat region over transparent muscle shell
         mat.color.setHex(0xfbbf24);
         mat.emissive.setHex(0xd97706);
         mat.emissiveIntensity = 0.68;
@@ -440,8 +696,19 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.transparent = true;
         mat.opacity = 0.88;
         mat.depthWrite = true;
+        if (glowMesh) glowMesh.visible = false;
+      } else if (visualStyle === 'HOLOGRAM' && mode === 'MUSCLE') {
+        // Sculpted dark charcoal unselected muscles inside the translucent blue Fresnel shell
+        mat.color.setHex(0x1b2333);
+        mat.emissive.setHex(0x0b1526);
+        mat.emissiveIntensity = 0.28;
+        mat.roughness = 0.46;
+        mat.transparent = false;
+        mat.opacity = 1.0;
+        mat.depthWrite = true;
+        if (glowMesh) glowMesh.visible = false;
       } else {
-        // Transparent clinical muscular exoskeleton ("ghost glass" shell doctors/physios inspect through)
+        // Transparent glass exoskeleton (X-Ray / Fat Map inspection)
         mat.color.setHex(mode === 'MUSCLE' ? 0x7dd3fc : 0x93c5fd);
         mat.emissive.setHex(0x0f2942);
         mat.emissiveIntensity = 0.32;
@@ -449,11 +716,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.transparent = true;
         mat.opacity = shellOpacity;
         mat.depthWrite = false;
+        if (glowMesh) glowMesh.visible = false;
       }
       mat.needsUpdate = true;
     }
 
-    // In FAT mode, illuminate internal Greater Omentum & Visceral Core brightly when VISCERAL is active
     if (mode === 'FAT') {
       const visceralActive = selectedFatRegion === 'VISCERAL';
       for (const { mesh, kind } of visceralMeshesRef.current) {
@@ -477,7 +744,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         hMat.needsUpdate = true;
       }
     }
-  }, [mode, primaryKey, secondaryKey, selectedFatRegion, shellOpacity, inspectedMeshName, loading]);
+  }, [mode, primaryKey, secondaryKey, selectedFatRegion, shellOpacity, visualStyle, inspectedMeshName, loading]);
 
   useEffect(() => {
     if (skeletonGroupRef.current) {
@@ -485,136 +752,181 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     }
   }, [showSkeleton, loading]);
 
+  const show2D = renderMode === '2D' || webglFailed;
+
   return (
     <div style={{ position: 'relative', width: '100%' }}>
-      {/* Camera Preset & Layer Controls */}
+      {/* Sex Toggle, Visual Style (Hologram vs X-Ray), 3D/2D Fallback & Camera Presets */}
       <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.45rem' }}>
-        <div className="row-wrap" style={{ gap: '0.28rem' }}>
-          {(['FRONT', 'BACK', 'LEFT', 'RIGHT', 'UPPER', 'LOWER'] as CameraPreset[]).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={`cyber-toggle-btn ${activePreset === p ? 'active' : ''}`}
-              onClick={() => applyCameraPreset(p)}
-            >
-              {p.charAt(0) + p.slice(1).toLowerCase()}
-            </button>
-          ))}
+        <div className="row-wrap" style={{ gap: '0.26rem' }}>
+          {!show2D &&
+            (['FRONT', 'BACK', 'LEFT', 'RIGHT', 'UPPER', 'LOWER'] as CameraPreset[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`cyber-toggle-btn ${activePreset === p ? 'active' : ''}`}
+                onClick={() => applyCameraPreset(p)}
+              >
+                {p.charAt(0) + p.slice(1).toLowerCase()}
+              </button>
+            ))}
         </div>
-        <div className="row" style={{ gap: '0.3rem' }}>
+
+        <div className="row-wrap" style={{ gap: '0.26rem' }}>
+          {/* Male / Female Anatomy Selector (defaults to user profile sex) */}
           <button
             type="button"
-            className={`cyber-toggle-btn ${showSkeleton ? 'active' : ''}`}
-            onClick={() => setShowSkeleton((s) => !s)}
-            title="Toggle optional skeletal bone layer inside muscle shell"
+            className={`cyber-toggle-btn ${activeSex === 'MALE' ? 'active' : ''}`}
+            onClick={() => setActiveSex('MALE')}
+            title="Show Male anatomy model"
           >
-            <Layers size={11} aria-hidden="true" /> Bones
+            Male
           </button>
           <button
             type="button"
-            className="cyber-toggle-btn"
-            onClick={() => {
-              setInspectedMeshName(null);
-              setInspectedLabel(null);
-              applyCameraPreset('FRONT');
-            }}
-            aria-label="Reset 3D camera"
+            className={`cyber-toggle-btn ${activeSex === 'FEMALE' ? 'active' : ''}`}
+            onClick={() => setActiveSex('FEMALE')}
+            title="Show Female anatomy model"
           >
-            <RotateCcw size={11} aria-hidden="true" />
+            Female
           </button>
+
+          {mode === 'MUSCLE' && !show2D && (
+            <button
+              type="button"
+              className={`cyber-toggle-btn ${visualStyle === 'HOLOGRAM' ? 'active' : ''}`}
+              onClick={() => setVisualStyle((v) => (v === 'HOLOGRAM' ? 'XRAY' : 'HOLOGRAM'))}
+              title="Toggle Hologram Glow Shell vs Transparent X-Ray"
+            >
+              {visualStyle === 'HOLOGRAM' ? 'Hologram' : 'X-Ray'}
+            </button>
+          )}
+
+          {mode === 'MUSCLE' && (
+            <button
+              type="button"
+              className={`cyber-toggle-btn ${show2D ? 'active' : ''}`}
+              onClick={() => setRenderMode((r) => (r === '3D' ? '2D' : '3D'))}
+              title="Switch between interactive 3D WebGL and lightweight 2D SVG"
+            >
+              {show2D ? '3D View' : '2D Lite'}
+            </button>
+          )}
+
+          {!show2D && (
+            <>
+              <button
+                type="button"
+                className={`cyber-toggle-btn ${showSkeleton ? 'active' : ''}`}
+                onClick={() => setShowSkeleton((s) => !s)}
+                title="Toggle optional skeletal bone layer"
+              >
+                <Layers size={11} aria-hidden="true" /> Bones
+              </button>
+              <button
+                type="button"
+                className="cyber-toggle-btn"
+                onClick={() => {
+                  setInspectedMeshName(null);
+                  setInspectedLabel(null);
+                  applyCameraPreset('FRONT');
+                }}
+                aria-label="Reset 3D camera"
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* 3D Transparent Exoskeleton Viewport */}
-      <div className="cyber-stage" style={{ margin: '0.2rem 0 0.55rem', padding: '0.2rem' }}>
-        <span className="reticle tl" aria-hidden="true" />
-        <span className="reticle tr" aria-hidden="true" />
-        <span className="reticle bl" aria-hidden="true" />
-        <span className="reticle br" aria-hidden="true" />
-
-        <div
-          ref={mountRef}
-          style={{
-            width: '100%',
-            height: heightPx,
-            cursor: 'grab',
-            touchAction: 'none',
-            borderRadius: 12,
-            overflow: 'hidden',
+      {show2D ? (
+        <MuscleMap2DFallback
+          sex={activeSex}
+          primaryMuscles={primaryMuscles}
+          secondaryMuscles={secondaryMuscles}
+          onSelectMuscle={(m) => {
+            const label = m.replace(/_/g, ' ');
+            setInspectedLabel(label);
+            onSelectStructure?.({ clinicalName: label, muscleGroup: m });
           }}
         />
+      ) : (
+        <div className="cyber-stage" style={{ margin: '0.2rem 0 0.55rem', padding: '0.2rem' }}>
+          <span className="reticle tl" aria-hidden="true" />
+          <span className="reticle tr" aria-hidden="true" />
+          <span className="reticle bl" aria-hidden="true" />
+          <span className="reticle br" aria-hidden="true" />
 
-        {loading && (
           <div
+            ref={mountRef}
             style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'grid',
-              placeItems: 'center',
-              background: 'rgba(6, 11, 20, 0.72)',
-              color: '#cbd5e1',
-              fontSize: '0.84rem',
-              fontWeight: 600,
+              width: '100%',
+              height: heightPx,
+              cursor: 'grab',
+              touchAction: 'none',
               borderRadius: 12,
+              overflow: 'hidden',
             }}
-          >
-            Loading Transparent 3D Muscle Atlas...
-          </div>
-        )}
+          />
 
-        {errorMsg && (
+          {loading && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'grid',
+                placeItems: 'center',
+                background: 'rgba(6, 11, 20, 0.72)',
+                color: '#cbd5e1',
+                fontSize: '0.84rem',
+                fontWeight: 600,
+                borderRadius: 12,
+              }}
+            >
+              Loading {activeSex === 'FEMALE' ? 'Female' : 'Male'} 3D Hologram Anatomy…
+            </div>
+          )}
+
+          {/* Interactive Structure Inspector Pill */}
           <div
             style={{
               position: 'absolute',
-              inset: 0,
-              display: 'grid',
-              placeItems: 'center',
-              padding: '1rem',
-              textAlign: 'center',
-              color: '#fbbf24',
-              fontSize: '0.84rem',
+              bottom: 10,
+              left: 10,
+              right: 10,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              pointerEvents: 'none',
+              gap: '0.4rem',
             }}
           >
-            {errorMsg}
+            <span
+              style={{
+                padding: '0.26rem 0.65rem',
+                borderRadius: 999,
+                background: 'rgba(6, 11, 20, 0.84)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                color: inspectedLabel ? '#22f39b' : '#94a3b8',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                backdropFilter: 'blur(8px)',
+              }}
+            >
+              <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
+              {inspectedLabel
+                ? inspectedLabel
+                : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Fresnel Hologram · Drag 360° · Tap any muscle`}
+            </span>
           </div>
-        )}
-
-        {/* Interactive Clinical Structure Inspector Pill */}
-        <div
-          style={{
-            position: 'absolute',
-            bottom: 10,
-            left: 10,
-            right: 10,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            pointerEvents: 'none',
-            gap: '0.4rem',
-          }}
-        >
-          <span
-            style={{
-              padding: '0.26rem 0.65rem',
-              borderRadius: 999,
-              background: 'rgba(6, 11, 20, 0.84)',
-              border: '1px solid rgba(56, 189, 248, 0.35)',
-              color: inspectedLabel ? '#22f39b' : '#94a3b8',
-              fontSize: '0.72rem',
-              fontWeight: 700,
-              backdropFilter: 'blur(8px)',
-            }}
-          >
-            <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
-            {inspectedLabel
-              ? inspectedLabel
-              : 'Transparent Muscle Shell · Drag 360° · Tap any muscle'}
-          </span>
         </div>
-      </div>
+      )}
 
       <div style={{ fontSize: '0.67rem', color: '#64748b', textAlign: 'right', marginBottom: '0.25rem' }}>
-        3D Anatomy Model: Z-Anatomy (CC-BY-SA 4.0) &amp; BodyParts3D (DBCLS, CC-BY-SA 2.1 JP)
+        {show2D
+          ? `Lightweight 2D ${activeSex === 'FEMALE' ? 'Female' : 'Male'} Muscle Map`
+          : `3D Anatomy Model: ${loadedSourceLabel} (Z-Anatomy CC-BY-SA 4.0 / GLB Pack Compatible)`}
       </div>
     </div>
   );

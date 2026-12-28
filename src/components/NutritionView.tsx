@@ -535,6 +535,7 @@ export const NutritionView: React.FC = () => {
 
       {/* Where Fat Is Currently Stored in Your Body (Based on InBody 770 Scan) */}
       <BodyFatStorageMap
+        sex={state.profile.sex}
         analysis={fatStorage}
         hasUploadedScan={Boolean(latestScan)}
         onLoadSampleInBody={() => {

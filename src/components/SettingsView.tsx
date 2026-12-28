@@ -12,7 +12,7 @@ import {
   Watch,
 } from 'lucide-react';
 import { NativeBridge } from '../adapters/nativeBridge';
-import type { TonePreference, WearableSample } from '../domain/types';
+import type { Sex, TonePreference, WearableSample } from '../domain/types';
 import { NotificationEngine, type NotificationCategory } from '../domain/wearablesAndNotifications';
 import { useApp } from '../services/appStore';
 
@@ -152,7 +152,18 @@ export const SettingsView: React.FC = () => {
             <span>AI Coach Explicit Opt-In Consent</span>
           </label>
 
-          <div className="grid-2">
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="sex-sel">Anatomy Model / Sex</label>
+              <select
+                id="sex-sel"
+                value={state.profile.sex}
+                onChange={(e) => updateProfile({ sex: e.target.value as Sex })}
+              >
+                <option value="MALE">Male (3D &amp; 2D)</option>
+                <option value="FEMALE">Female (3D &amp; 2D)</option>
+              </select>
+            </div>
             <div className="field">
               <label htmlFor="tone-sel">Notification Tone (MH-4)</label>
               <select

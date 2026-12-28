@@ -57,3 +57,14 @@ brew install cocoapods
 npx cap add ios
 npm run cap:ios
 ```
+
+
+## 3D Anatomy Viewer (Male & Female + Commercial Pack Drop-In)
+
+EvidFit renders a real-time Three.js **Fresnel Hologram Shader** (translucent glowing blue outer silhouette + dark charcoal unselected muscles + glowing neon-emerald primary & cyan secondary muscles) plus a lightweight **2D Male/Female SVG fallback** (`2D Lite` toggle).
+
+- **Automatic Sex Routing:** Automatically loads the Female anatomy view whenever `profile.sex === 'FEMALE'` (and Male for `'MALE'`), with an in-viewer `Male / Female` switcher and `Hologram / X-Ray` look toggle.
+- **Commercial Male & Female GLB Pack Drop-In (Zero Code Changes):** Out of the box, EvidFit bundles Z-Anatomy (`public/models/muscular.glb`) with smooth anatomical female proportion morphing. If you purchase a commercial Male & Female GLB muscle pack (such as the CGTrader/TurboSquid 43-exercise male + female GLB pack), simply drop the GLB files at:
+  - `public/models/male/muscular.glb`
+  - `public/models/female/muscular.glb`
+  EvidFit automatically detects and loads them, maps both Latin Z-Anatomy names and 20-group commercial pack muscle names through one shared mapper (`src/domain/anatomyMapper.ts`), and plays embedded GLTF animations if present.

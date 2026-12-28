@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import type { MuscleGroup } from '../domain/types';
+import type { MuscleGroup, Sex } from '../domain/types';
 import type { CameraPreset } from './ClinicalAnatomy3D';
 
 const LazyAnatomy3D = lazy(() =>
@@ -8,6 +8,7 @@ const LazyAnatomy3D = lazy(() =>
 );
 
 interface MuscleAnatomyMapProps {
+  sex?: Sex;
   primaryMuscles: MuscleGroup[];
   secondaryMuscles: MuscleGroup[];
   weeklySetsPerMuscle: Record<MuscleGroup, number>;
@@ -34,6 +35,7 @@ const MUSCLE_RING_ORDER: Array<{ key: MuscleGroup; label: string; weeklyTarget: 
 ];
 
 export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
+  sex = 'MALE',
   primaryMuscles,
   secondaryMuscles,
   weeklySetsPerMuscle,
@@ -155,6 +157,8 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
       >
         <LazyAnatomy3D
           mode="MUSCLE"
+          sex={sex}
+          visualStyle="HOLOGRAM"
           primaryMuscles={activePrimary}
           secondaryMuscles={activeSecondary}
           shellOpacity={shellOpacity}

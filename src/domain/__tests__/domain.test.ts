@@ -8,6 +8,7 @@ import {
   formatClinicalAnatomyLabel,
   isObstructiveConnectiveMesh,
   mapAnatomyNameToMuscleGroup,
+  resolveAnatomyModelSpec,
 } from '../anatomyMapper';
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
@@ -682,6 +683,25 @@ describe('Clinical 3D Z-Anatomy Mesh Mapper', () => {
     expect(classifyVisceralMesh('Greater omentum')).toBe('OMENTUM_VISCERAL_FAT');
     expect(classifyVisceralMesh('Liver')).toBe('ABDOMINAL_ORGAN');
     expect(formatClinicalAnatomyLabel('Rectus abdominis muscle.l')).toBe('Rectus Abdominis Muscle (Left)');
+  });
+
+  it('routes Female vs Male 3D anatomy models and maps 20-group commercial pack muscle names', () => {
+    const femaleSpec = resolveAnatomyModelSpec('FEMALE');
+    expect(femaleSpec.commercialUrl).toBe('/models/female/muscular.glb');
+    expect(femaleSpec.applyFemaleMorphOnFallback).toBe(true);
+
+    const maleSpec = resolveAnatomyModelSpec('MALE');
+    expect(maleSpec.commercialUrl).toBe('/models/male/muscular.glb');
+    expect(maleSpec.applyFemaleMorphOnFallback).toBe(false);
+
+    // Commercial 20-group GLB pack mesh names share the exact same MuscleGroup mapping
+    expect(mapAnatomyNameToMuscleGroup('upper_chest_mesh')).toBe('CHEST');
+    expect(mapAnatomyNameToMuscleGroup('lats_left')).toBe('BACK');
+    expect(mapAnatomyNameToMuscleGroup('rear_delt_r')).toBe('REAR_DELTS');
+    expect(mapAnatomyNameToMuscleGroup('quads_l')).toBe('QUADS');
+    expect(mapAnatomyNameToMuscleGroup('glutes_group')).toBe('GLUTES');
+    expect(mapAnatomyNameToMuscleGroup('calves_mesh')).toBe('CALVES');
+    expect(mapAnatomyNameToMuscleGroup('abs_core')).toBe('ABS');
   });
 });
 
