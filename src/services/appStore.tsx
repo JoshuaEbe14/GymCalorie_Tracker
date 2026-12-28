@@ -133,6 +133,7 @@ export interface PersistedAppState {
   completedDailyTasks: Record<string, string[]>;
   dashboardWidgets: DashboardWidgetPref[];
   themeOverride: 'system' | 'light' | 'dark';
+  accentPreset: 'lime' | 'emerald' | 'blue' | 'amber';
   syncServerUrl: string;
   lastSyncedAt?: string;
 }
@@ -661,7 +662,8 @@ function buildStarterState(): PersistedAppState {
     hydrationGoalMl: 2500,
     completedDailyTasks: { [today]: ['task-breakfast'] },
     dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS.map((w) => ({ ...w })),
-    themeOverride: 'system',
+    themeOverride: 'dark',
+    accentPreset: 'lime',
     syncServerUrl: 'http://localhost:8787',
   };
 }
@@ -779,6 +781,7 @@ export interface AppContextValue {
   exportFoodLogsCsv: () => void;
   deleteAccountPermanently: () => Promise<void>;
   setThemeOverride: (theme: 'system' | 'light' | 'dark') => void;
+  setAccentPreset: (accent: 'lime' | 'emerald' | 'blue' | 'amber') => void;
   updateDietaryProfile: (patch: Partial<DietaryProfile>) => void;
 }
 
@@ -833,6 +836,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             saved.dashboardWidgets && saved.dashboardWidgets.length > 0
               ? saved.dashboardWidgets
               : starter.dashboardWidgets,
+          accentPreset: saved.accentPreset ?? 'lime',
         });
       }
       if (active) setLoaded(true);
@@ -847,17 +851,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     OfflineStorageAdapter.save(STORAGE_KEY, state).catch(() => undefined);
   }, [state, loaded]);
 
-  // Apply color-scheme theme override on <html>
+  // Apply color-scheme theme override & Kinora accent preset on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (state.themeOverride === 'system') {
       root.removeAttribute('data-theme');
-      root.style.colorScheme = 'light dark';
+      root.style.colorScheme = 'dark light';
     } else {
       root.setAttribute('data-theme', state.themeOverride);
       root.style.colorScheme = state.themeOverride;
     }
-  }, [state.themeOverride]);
+    root.setAttribute('data-accent', state.accentPreset ?? 'lime');
+  }, [state.themeOverride, state.accentPreset]);
 
   const latestWeightKg = useMemo(() => {
     const sorted = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date));
@@ -2504,6 +2509,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState((prev) => ({ ...prev, themeOverride }));
   }, []);
 
+  const setAccentPreset = useCallback((accentPreset: 'lime' | 'emerald' | 'blue' | 'amber') => {
+    setState((prev) => ({ ...prev, accentPreset }));
+  }, []);
+
   const updateDietaryProfile = useCallback((patch: Partial<DietaryProfile>) => {
     setState((prev) => ({
       ...prev,
@@ -2662,6 +2671,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     exportFoodLogsCsv,
     deleteAccountPermanently,
     setThemeOverride,
+    setAccentPreset,
     updateDietaryProfile,
   };
 

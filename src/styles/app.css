@@ -76,15 +76,15 @@ body {
   width: 34px;
   height: 34px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  background: linear-gradient(135deg, var(--brand-btn-bg, #9ae600), #65a30d);
   display: grid;
   place-items: center;
-  color: #fff;
-  font-weight: 800;
+  color: var(--brand-text, #090a0d);
+  font-weight: 900;
   font-size: 0.85rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.03em;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 4px 16px var(--brand-glow, rgba(154, 230, 0, 0.28));
 }
 
 .topbar-actions {
@@ -145,6 +145,51 @@ body {
 
 .bottom-nav-btn[aria-current='page'] {
   color: var(--brand);
+  position: relative;
+}
+
+.bottom-nav-btn[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  width: 22px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--brand-btn-bg, var(--brand));
+  box-shadow: 0 0 8px var(--brand-glow, transparent);
+}
+
+.sidebar-section-label {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 0.65rem 0.85rem 0.2rem;
+}
+
+.sidebar-profile-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.sidebar-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-btn-bg, #9ae600) 20%, var(--surface));
+  color: var(--brand);
+  border: 1px solid color-mix(in srgb, var(--brand-btn-bg, #9ae600) 45%, transparent);
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 0.85rem;
+  flex-shrink: 0;
 }
 
 @media (min-width: 900px) {
@@ -186,8 +231,9 @@ body {
   }
 
   .sidebar-nav-btn[aria-current='page'] {
-    background: color-mix(in srgb, var(--brand) 12%, transparent);
+    background: color-mix(in srgb, var(--brand-btn-bg, var(--brand)) 13%, transparent);
     color: var(--brand);
+    box-shadow: inset 3px 0 0 var(--brand-btn-bg, var(--brand));
   }
 
   .bottom-nav {
@@ -522,9 +568,10 @@ body {
 }
 
 .hevy-check-btn.done {
-  background: var(--success);
-  border-color: var(--success);
-  color: #fff;
+  background: var(--brand-btn-bg, var(--success));
+  border-color: var(--brand-btn-bg, var(--success));
+  color: var(--brand-text, #090a0d);
+  box-shadow: 0 0 12px var(--brand-glow, transparent);
 }
 
 .set-badge-pill {
@@ -603,13 +650,15 @@ body {
 }
 
 .btn-primary {
-  background: var(--brand);
-  color: var(--brand-text);
+  background: var(--brand-btn-bg, var(--brand));
+  color: var(--brand-text, #090a0d);
   border-color: transparent;
+  font-weight: 700;
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--brand-btn-bg, var(--brand)) 25%, transparent);
 }
 
 .btn-primary:hover {
-  filter: brightness(1.07);
+  background: var(--brand-btn-hover, var(--brand));
 }
 
 .btn-success {

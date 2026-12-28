@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  BookOpen,
   Calculator,
   CalendarClock,
   Check,
@@ -9,6 +10,7 @@ import {
   Plane,
   PlayCircle,
   Plus,
+  Search,
   Settings2,
   ShieldAlert,
   Shuffle,
@@ -98,9 +100,11 @@ export const TrainingView: React.FC = () => {
     openWhyDrawer,
   } = useApp();
 
-  const [tab, setTab] = useState<'WORKOUT' | 'ONE_RM' | 'VOLUME'>('WORKOUT');
+  const [tab, setTab] = useState<'WORKOUT' | 'LIBRARY' | 'ONE_RM' | 'VOLUME'>('WORKOUT');
   const [selectedSessionIdx, setSelectedSessionIdx] = useState(0);
   const [focusedExerciseId, setFocusedExerciseId] = useState<string | null>(null);
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [libraryMuscleFilter, setLibraryMuscleFilter] = useState<string>('ALL');
 
   // Hevy-style live session rows keyed by exerciseId
   const [sessionRows, setSessionRows] = useState<Record<string, DraftSetRow[]>>({});
@@ -396,16 +400,19 @@ export const TrainingView: React.FC = () => {
         </button>
       </div>
 
-      {/* 3-Way Segmented Control */}
+      {/* 4-Way Kinora-Style Training Control */}
       <div className="segmented" role="group" aria-label="Training sections">
         <button type="button" aria-pressed={tab === 'WORKOUT'} onClick={() => setTab('WORKOUT')}>
-          <Dumbbell size={14} aria-hidden="true" /> Active Workout
+          <Dumbbell size={14} aria-hidden="true" /> Live Workout
+        </button>
+        <button type="button" aria-pressed={tab === 'LIBRARY'} onClick={() => setTab('LIBRARY')}>
+          <BookOpen size={14} aria-hidden="true" /> Exercise Library
         </button>
         <button type="button" aria-pressed={tab === 'ONE_RM'} onClick={() => setTab('ONE_RM')}>
-          <Trophy size={14} aria-hidden="true" /> 1RM &amp; Goal Planner
+          <Trophy size={14} aria-hidden="true" /> 1RM Planner
         </button>
         <button type="button" aria-pressed={tab === 'VOLUME'} onClick={() => setTab('VOLUME')}>
-          Weekly Volume
+          Progress
         </button>
       </div>
 
@@ -785,6 +792,129 @@ export const TrainingView: React.FC = () => {
         </div>
       )}
 
+      {/* KINORA-STYLE FILTERABLE EXERCISE LIBRARY */}
+      {tab === 'LIBRARY' && (
+        <div className="stack" style={{ gap: '0.95rem' }}>
+          <section className="card stack" style={{ gap: '0.75rem' }}>
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.45rem' }}>
+              <div>
+                <h2 className="card-title">Exercise Library</h2>
+                <p className="card-subtitle">
+                  Filter by muscle group — tap any movement for its looping demo, cues &amp; static
+                  3D muscle highlight.
+                </p>
+              </div>
+              <span className="badge badge-brand tabular">{EXERCISE_LIBRARY.length} lifts</span>
+            </div>
+
+            <div className="row" style={{ gap: '0.5rem' }}>
+              <Search size={16} color="var(--text-muted)" aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search exercises"
+                placeholder="Search by name, muscle, or equipment…"
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="row-wrap" style={{ gap: '0.35rem' }}>
+              {['ALL', ...ALL_MUSCLE_GROUPS].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn btn-sm ${libraryMuscleFilter === m ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ minHeight: 32, padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
+                  onClick={() => setLibraryMuscleFilter(m)}
+                >
+                  {m === 'ALL' ? 'All Muscles' : m.replace(/_/g, ' ')}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <div className="grid-2">
+            {EXERCISE_LIBRARY.filter((ex) => {
+              const matchesMuscle =
+                libraryMuscleFilter === 'ALL' ||
+                ex.primaryMuscles.includes(libraryMuscleFilter as typeof ALL_MUSCLE_GROUPS[number]) ||
+                ex.secondaryMuscles.includes(libraryMuscleFilter as typeof ALL_MUSCLE_GROUPS[number]);
+              const q = libraryQuery.trim().toLowerCase();
+              const matchesQuery =
+                !q ||
+                ex.name.toLowerCase().includes(q) ||
+                ex.primaryMuscles.some((m) => m.toLowerCase().includes(q)) ||
+                ex.equipmentRequired.some((eq) => eq.toLowerCase().includes(q));
+              return matchesMuscle && matchesQuery;
+            }).map((ex) => {
+              const inj = getInjuryWarningForExercise(
+                ex,
+                state.injuries,
+                activeGym.equipment.map((e) => e.type)
+              );
+              return (
+                <article
+                  key={ex.id}
+                  className="card stack"
+                  style={{
+                    gap: '0.55rem',
+                    borderColor: inj.flagged ? 'var(--warm)' : 'var(--border)',
+                  }}
+                >
+                  <div className="row-between" style={{ gap: '0.4rem' }}>
+                    <strong style={{ fontSize: '0.96rem' }}>{ex.name}</strong>
+                    <span className="badge badge-brand">{ex.nippardTier ?? 'A'}-Tier</span>
+                  </div>
+
+                  <div className="row-wrap" style={{ gap: '0.3rem' }}>
+                    {ex.primaryMuscles.map((m) => (
+                      <span key={m} className="badge badge-success">
+                        {m.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                    {ex.secondaryMuscles.map((m) => (
+                      <span key={m} className="badge badge-accent">
+                        + {m.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                    <span className="badge">Stretch {ex.stretchTensionScore}/10</span>
+                    {inj.flagged && (
+                      <span className="badge badge-warm">
+                        <ShieldAlert size={11} aria-hidden="true" /> Injury Flag
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="card-subtitle" style={{ fontSize: '0.76rem' }}>
+                    Equipment: {ex.equipmentRequired.map((e) => e.replace(/_/g, ' ')).join(', ')}
+                  </div>
+
+                  <div className="row-between" style={{ marginTop: 'auto', paddingTop: '0.25rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setDemoExerciseId(ex.id)}
+                    >
+                      <PlayCircle size={14} aria-hidden="true" /> Demo &amp; 3D Muscles
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setFocusedExerciseId(ex.id);
+                        setTab('WORKOUT');
+                      }}
+                    >
+                      Inspect in 3D
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* TAB 2: 1-REP MAX (1RM) & GOAL-BASED LOAD PLANNER */}
       {tab === 'ONE_RM' && (
         <div className="stack" style={{ gap: '1.1rem' }}>
@@ -965,9 +1095,40 @@ export const TrainingView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: WEEKLY MUSCLE VOLUME & TROPHY SHELF */}
+      {/* TAB 3: WEEKLY MUSCLE VOLUME, KINORA PERFORMANCE SCORES & TROPHY SHELF */}
       {tab === 'VOLUME' && (
         <div className="stack" style={{ gap: '1.1rem' }}>
+          {/* Kinora 4-Dimension Performance Score Strip */}
+          {(() => {
+            const totalWeeklySets = Object.values(plan.weeklySetsPerMuscle).reduce((a, b) => a + b, 0);
+            const strengthScore = Math.min(99, Math.round(68 + Object.keys(state.oneRepMaxes).length * 3.2));
+            const consistencyScore = Math.min(
+              99,
+              Math.round(55 + state.profile.gamificationSettings.currentStreakDays * 4)
+            );
+            const volumeScore = Math.min(99, Math.round((totalWeeklySets / 110) * 100));
+            const recoveryScore = state.injuries.length === 0 ? 88 : 74;
+            return (
+              <div className="kpi-bento-grid">
+                {[
+                  { label: 'Strength Index', val: strengthScore, delta: '+4% vs 4w' },
+                  { label: 'Consistency', val: consistencyScore, delta: `${state.profile.gamificationSettings.currentStreakDays}d streak` },
+                  { label: 'Volume Target', val: volumeScore, delta: `${totalWeeklySets} sets/wk` },
+                  { label: 'Joint Readiness', val: recoveryScore, delta: state.injuries.length === 0 ? 'All clear' : `${state.injuries.length} filtered` },
+                ].map((s) => (
+                  <article key={s.label} className="kpi-bento-card">
+                    <span className="metric-label">{s.label}</span>
+                    <div className="kpi-bento-value" style={{ color: 'var(--brand)' }}>
+                      {s.val}
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>/100</span>
+                    </div>
+                    <span className="card-subtitle" style={{ fontSize: '0.74rem' }}>{s.delta}</span>
+                  </article>
+                ))}
+              </div>
+            );
+          })()}
+
           {/* Cute Lifetime Weight Equivalent & Unlocked Badges */}
           {(() => {
             const lifetimeKg = state.completedWorkouts.reduce(

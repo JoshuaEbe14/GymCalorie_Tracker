@@ -23,6 +23,7 @@ export const SettingsView: React.FC = () => {
     recovery,
     updateProfile,
     setThemeOverride,
+    setAccentPreset,
     syncWearableDemo,
     linkAccount,
     syncWithCloudServer,
@@ -171,10 +172,44 @@ export const SettingsView: React.FC = () => {
                 value={state.themeOverride}
                 onChange={(e) => setThemeOverride(e.target.value as 'system' | 'light' | 'dark')}
               >
-                <option value="system">Match System (Light / Dark)</option>
+                <option value="dark">Kinora Dark Mode (Default)</option>
                 <option value="light">Light Mode</option>
-                <option value="dark">Dark Mode</option>
+                <option value="system">Match System</option>
               </select>
+            </div>
+          </div>
+
+          {/* Kinora Dynamic Accent Theme Swatches */}
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label>Accent Theme (Kinora Style)</label>
+            <div className="row-wrap" style={{ gap: '0.45rem', marginTop: '0.2rem' }}>
+              {(
+                [
+                  { id: 'lime', label: 'Kinora Lime', hex: '#9ae600' },
+                  { id: 'emerald', label: 'Emerald', hex: '#22c55e' },
+                  { id: 'blue', label: 'Electric Blue', hex: '#3b82f6' },
+                  { id: 'amber', label: 'Amber', hex: '#f59e0b' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`btn btn-sm ${state.accentPreset === preset.id ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setAccentPreset(preset.id)}
+                >
+                  <span
+                    style={{
+                      width: 11,
+                      height: 11,
+                      borderRadius: '999px',
+                      background: preset.hex,
+                      border: '1px solid rgba(0,0,0,0.25)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  {preset.label}
+                </button>
+              ))}
             </div>
           </div>
 

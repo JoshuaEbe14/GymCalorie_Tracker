@@ -1,46 +1,49 @@
-/* EvidFit Design Tokens — Clean Hevy + Cronometer inspired aesthetic */
+/* EvidFit × Aniq-UI Kinora Design Tokens — Athletic Obsidian Dark + Electric Lime (#9ae600) */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: dark light;
 
-  /* Crisp neutral canvas & elevated cards */
-  --bg-light: #f6f8fb;
-  --bg-dark: #0a0e17;
+  /* Crisp athletic light & deep carbon obsidian dark surfaces */
+  --bg-light: #f5f7f9;
+  --bg-dark: #090a0d;
   --surface-light: #ffffff;
-  --surface-dark: #131926;
-  --surface-subtle-light: #f1f5f9;
-  --surface-subtle-dark: #1b2335;
-  --border-light: #e4eaf2;
-  --border-dark: #232d42;
+  --surface-dark: #111318;
+  --surface-subtle-light: #eef1f5;
+  --surface-subtle-dark: #181b22;
+  --border-light: #dfe4ec;
+  --border-dark: #232836;
 
-  --text-light: #0f172a;
-  --text-dark: #f8fafc;
-  --text-muted-light: #64748b;
-  --text-muted-dark: #94a3b8;
+  --text-light: #0d1017;
+  --text-dark: #f4f6fa;
+  --text-muted-light: #5c6578;
+  --text-muted-dark: #8e98ab;
 
-  /* Primary Hevy-inspired electric blue + Cronometer macro spectrum */
-  --brand-light: #2563eb;
-  --brand-dark: #3b82f6;
-  --brand-text-light: #ffffff;
-  --brand-text-dark: #ffffff;
+  /* Kinora Signature Electric Lime Accent (#9ae600) with AAA contrast button ink */
+  --brand-light: #4d7c0f;
+  --brand-dark: #9ae600;
+  --brand-btn-bg: #9ae600;
+  --brand-btn-hover: #a8f50f;
+  --brand-text-light: #090a0d;
+  --brand-text-dark: #090a0d;
+  --brand-glow: rgba(154, 230, 0, 0.28);
 
-  --accent-light: #0ea5e9;
+  --accent-light: #0284c7;
   --accent-dark: #38bdf8;
-  --protein-light: #10b981;
-  --protein-dark: #34d399;
-  --carbs-light: #0ea5e9;
+  --protein-light: #059669;
+  --protein-dark: #9ae600;
+  --carbs-light: #0284c7;
   --carbs-dark: #38bdf8;
-  --fat-light: #f59e0b;
+  --fat-light: #d97706;
   --fat-dark: #fbbf24;
   --fiber-light: #6366f1;
-  --fiber-dark: #818cf8;
+  --fiber-dark: #a78bfa;
 
-  --warm-light: #f59e0b;
+  --warm-light: #d97706;
   --warm-dark: #fbbf24;
   --caution-light: #b45309;
   --caution-dark: #fcd34d;
-  --success-light: #10b981;
-  --success-dark: #34d399;
+  --success-light: #15803d;
+  --success-dark: #22c55e;
 
   /* Light defaults */
   --bg: var(--bg-light);
@@ -60,11 +63,11 @@
   --caution: var(--caution-light);
   --success: var(--success-light);
 
-  --radius-sm: 12px;
-  --radius-md: 18px;
-  --radius-lg: 24px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
-  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.14);
+  --radius-sm: 11px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --shadow-sm: 0 1px 2px rgba(9, 10, 13, 0.05), 0 6px 18px rgba(9, 10, 13, 0.04);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.26);
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -72,7 +75,7 @@
   --safe-right: env(safe-area-inset-right, 0px);
 
   --nav-bottom-height: 70px;
-  --sidebar-width: 240px;
+  --sidebar-width: 248px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -93,7 +96,7 @@
     --warm: var(--warm-dark);
     --caution: var(--caution-dark);
     --success: var(--success-dark);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 18px rgba(0, 0, 0, 0.18);
+    --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.03), 0 10px 26px rgba(0, 0, 0, 0.35);
   }
 }
 
@@ -115,11 +118,38 @@
   --warm: var(--warm-dark);
   --caution: var(--caution-dark);
   --success: var(--success-dark);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 18px rgba(0, 0, 0, 0.18);
+  --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.03), 0 10px 26px rgba(0, 0, 0, 0.35);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
+}
+
+/* Kinora Dynamic Accent Presets (configurable in Settings) */
+:root[data-accent='emerald'] {
+  --brand-light: #059669;
+  --brand-dark: #22c55e;
+  --brand-btn-bg: #22c55e;
+  --brand-btn-hover: #34d399;
+  --brand-glow: rgba(34, 197, 94, 0.28);
+}
+
+:root[data-accent='blue'] {
+  --brand-light: #2563eb;
+  --brand-dark: #3b82f6;
+  --brand-btn-bg: #3b82f6;
+  --brand-btn-hover: #60a5fa;
+  --brand-text-light: #ffffff;
+  --brand-text-dark: #ffffff;
+  --brand-glow: rgba(59, 130, 246, 0.28);
+}
+
+:root[data-accent='amber'] {
+  --brand-light: #d97706;
+  --brand-dark: #f59e0b;
+  --brand-btn-bg: #f59e0b;
+  --brand-btn-hover: #fbbf24;
+  --brand-glow: rgba(245, 158, 11, 0.28);
 }
 
 @supports (color: light-dark(white, black)) {
