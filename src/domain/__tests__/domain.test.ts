@@ -6,6 +6,7 @@ import {
 import {
   classifyVisceralMesh,
   formatClinicalAnatomyLabel,
+  isHeadOrFacialMesh,
   isObstructiveConnectiveMesh,
   mapAnatomyNameToMuscleGroup,
   resolveAnatomyModelSpec,
@@ -702,6 +703,14 @@ describe('Clinical 3D Z-Anatomy Mesh Mapper', () => {
     expect(mapAnatomyNameToMuscleGroup('glutes_group')).toBe('GLUTES');
     expect(mapAnatomyNameToMuscleGroup('calves_mesh')).toBe('CALVES');
     expect(mapAnatomyNameToMuscleGroup('abs_core')).toBe('ABS');
+
+    // Hides skull/facial muscles & platysma while keeping neck SCM and traps visible
+    expect(isHeadOrFacialMesh('Frontalis muscle.l')).toBe(true);
+    expect(isHeadOrFacialMesh('Orbicularis oculi.r')).toBe(true);
+    expect(isHeadOrFacialMesh('Superficial part of masseter.l')).toBe(true);
+    expect(isObstructiveConnectiveMesh('Platysma.l')).toBe(true);
+    expect(isHeadOrFacialMesh('Sternocleidomastoid muscle.l')).toBe(false);
+    expect(isHeadOrFacialMesh('Trapezius muscle.r')).toBe(false);
   });
 });
 

@@ -7,6 +7,7 @@ import { Layers, RotateCcw, Sparkles } from 'lucide-react';
 import {
   classifyVisceralMesh,
   formatClinicalAnatomyLabel,
+  isHeadOrFacialMesh,
   isObstructiveConnectiveMesh,
   mapAnatomyNameToMuscleGroup,
   resolveAnatomyModelSpec,
@@ -82,16 +83,16 @@ function loadCachedGlb(url: string): Promise<CachedGltfAsset> {
 }
 
 /**
- * Custom GLSL Fresnel Holographic Outer Shell Shader — produces the translucent
- * glowing blue body contour around the muscles (matching the holographic silhouette look).
+ * Custom GLSL Fresnel Holographic Outer Shell Shader — produces a crisp translucent
+ * glowing blue body contour along the edges ONLY (zero foggy washout in the center).
  */
-function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.62): THREE.ShaderMaterial {
+function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.68): THREE.ShaderMaterial {
   const col = new THREE.Color(glowColorHex);
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: col },
       uRimStrength: { value: rimStrength },
-      uInflate: { value: 0.011 },
+      uInflate: { value: 0.014 },
     },
     vertexShader: `
       uniform float uInflate;
@@ -112,9 +113,9 @@ function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.62): T
       varying vec3 vViewDir;
       void main() {
         float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
-        float fresnel = pow(1.0 - ndotv, 2.15);
-        float alpha = clamp(0.03 + fresnel * uRimStrength, 0.0, 0.72);
-        gl_FragColor = vec4(uColor * (0.6 + fresnel * 0.9), alpha);
+        float fresnel = pow(1.0 - ndotv, 2.9);
+        float alpha = clamp(fresnel * uRimStrength, 0.0, 0.72);
+        gl_FragColor = vec4(uColor * (0.75 + fresnel * 0.85), alpha);
       }
     `,
     transparent: true,
@@ -122,6 +123,110 @@ function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.62): T
     blending: THREE.AdditiveBlending,
     side: THREE.FrontSide,
   });
+}
+
+/**
+ * Builds a sleek, smooth, faceless holographic human head & subtle face outline
+ * (cranium, gentle brow, subtle nose bridge & chin taper — zero exposed skull or hollow eyes),
+ * matching the translucent holographic mannequin silhouette in modern fitness apps.
+ */
+function createSmoothHologramHead(
+  headCenter: THREE.Vector3,
+  headHeight: number,
+  sex: Sex
+): THREE.Group {
+  const isFemale = sex === 'FEMALE';
+  const group = new THREE.Group();
+  group.name = 'Smooth Hologram Head Outline';
+
+  // Sculpt a smooth anatomical head from a high-segment sphere
+  const geom = new THREE.SphereGeometry(1, 44, 36);
+  const pos = geom.attributes.position;
+  const v = new THREE.Vector3();
+
+  for (let i = 0; i < pos.count; i += 1) {
+    v.fromBufferAttribute(pos, i);
+    const y = v.y; // -1 (chin) .. +1 (crown)
+    const x = v.x;
+    const z = v.z; // +z = front face, -z = back of head
+
+    // Base cranium ellipsoid proportions
+    let sx = isFemale ? 0.67 : 0.71;
+    let sy = 1.0;
+    let sz = isFemale ? 0.79 : 0.82;
+
+    // Taper smoothly from cheekbones down into jawline & chin
+    if (y < 0.05) {
+      const jawT = Math.min(1, (0.05 - y) / 1.05);
+      const jawNarrow = isFemale ? 0.44 : 0.36;
+      sx *= 1 - jawT * jawNarrow;
+      // Gently pull chin slightly forward and soften back-of-neck curve
+      if (z < 0) {
+        sz *= 1 - jawT * 0.34;
+      } else {
+        sz *= 1 - jawT * 0.14;
+      }
+    }
+
+    // Slight fullness at upper back cranium (occiput)
+    if (y > 0.1 && z < 0) {
+      sz *= 1 + Math.sin(Math.min(1, y) * Math.PI) * 0.08;
+    }
+
+    let nx = x * sx;
+    let ny = y * sy;
+    let nz = z * sz;
+
+    // Subtle smooth nose ridge contour on front centerline (not a skull!)
+    if (z > 0.45 && Math.abs(x) < 0.24 && y > -0.35 && y < 0.14) {
+      const noseX = Math.exp(-Math.pow(x / 0.11, 2));
+      const noseY = Math.exp(-Math.pow((y + 0.1) / 0.16, 2));
+      nz += noseX * noseY * (isFemale ? 0.085 : 0.105);
+    }
+
+    // Subtle smooth brow & cheekbone contour
+    if (z > 0.35 && y > 0.05 && y < 0.32) {
+      const brow = Math.exp(-Math.pow((y - 0.16) / 0.09, 2)) * Math.exp(-Math.pow(x / 0.45, 2));
+      nz += brow * (isFemale ? 0.025 : 0.045);
+    }
+
+    // Gentle chin rounding
+    if (y < -0.68 && z > 0) {
+      ny += 0.03 * (1 - Math.abs(x));
+    }
+
+    pos.setXYZ(i, nx, ny, nz);
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+
+  // Inner dark translucent glass face core
+  const innerMat = new THREE.MeshStandardMaterial({
+    color: 0x0b1526,
+    emissive: 0x0c2240,
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: true,
+  });
+  const innerHead = new THREE.Mesh(geom, innerMat);
+  innerHead.raycast = () => undefined;
+
+  // Outer glowing holographic cyan-blue Fresnel outline
+  const outerRimMat = createFresnelShellMaterial(0x60a5fa, 0.85);
+  outerRimMat.uniforms.uInflate.value = 0.025;
+  const outerHead = new THREE.Mesh(geom, outerRimMat);
+  outerHead.raycast = () => undefined;
+
+  group.add(innerHead);
+  group.add(outerHead);
+
+  const halfH = Math.max(0.09, headHeight * 0.52);
+  group.scale.setScalar(halfH);
+  group.position.copy(headCenter);
+  return group;
 }
 
 /**
@@ -442,24 +547,27 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           rootPivot.add(grp);
         };
 
-        // Build Translucent Glowing Blue Fresnel Outer Hologram Shell (like user's reference screenshot!)
-        const holoShell = muscular.clone(true);
-        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.58);
-        holoShell.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh)) return;
-          const rawName = obj.name || obj.parent?.name || '';
-          if (isObstructiveConnectiveMesh(rawName)) {
-            obj.visible = false;
-            return;
-          }
-          obj.material = fresnelMat;
-          obj.raycast = () => undefined; // Never intercept clicks meant for inner muscles
-        });
-        hologramShellRef.current = holoShell;
+        // Track real anatomical head bounds before hiding exposed skull/facial muscles
+        const headBox = new THREE.Box3();
+        let hasHiddenHeadMeshes = false;
+        const zUpRaw = size.z > size.y * 1.2;
+        const rawMinH = zUpRaw ? box.min.z : box.min.y;
+        const rawSpanH = Math.max(0.001, zUpRaw ? size.z : size.y);
+        const headThresholdH = rawMinH + rawSpanH * 0.872;
+        const tmpMeshBox = new THREE.Box3();
+        const tmpMeshCenter = new THREE.Vector3();
+
+        const shouldHideAsHead = (obj: THREE.Mesh, rawName: string): boolean => {
+          if (isHeadOrFacialMesh(rawName)) return true;
+          tmpMeshBox.setFromObject(obj);
+          tmpMeshBox.getCenter(tmpMeshCenter);
+          const hVal = zUpRaw ? tmpMeshCenter.z : tmpMeshCenter.y;
+          return hVal >= headThresholdH;
+        };
 
         // 1. Sculpted Muscle Meshes + Optional Neon Glow Aura Clones
         const collected: typeof muscleMeshesRef.current = [];
-        const glowAuraMat = createMuscleGlowAuraMaterial(0x22f39b);
+        const glowAuraMat = createMuscleGlowAuraMaterial(0x1ee88c);
 
         muscular.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
@@ -468,12 +576,18 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             obj.visible = false;
             return;
           }
+          if (shouldHideAsHead(obj, rawName)) {
+            headBox.expandByObject(obj);
+            hasHiddenHeadMeshes = true;
+            obj.visible = false;
+            return;
+          }
           const group = mapAnatomyNameToMuscleGroup(rawName);
           obj.material = new THREE.MeshStandardMaterial({
-            color: 0x1b2333,
-            emissive: 0x0b1322,
-            emissiveIntensity: 0.25,
-            roughness: 0.45,
+            color: 0x161d2b,
+            emissive: 0x070d18,
+            emissiveIntensity: 0.22,
+            roughness: 0.46,
             metalness: 0.14,
           });
 
@@ -490,8 +604,35 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         });
         muscleMeshesRef.current = collected;
 
+        // Build Translucent Glowing Blue Fresnel Outer Hologram Shell (matching body only; head uses smooth silhouette!)
+        const holoShell = muscular.clone(true);
+        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.62);
+        holoShell.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          if (!obj.visible) return;
+          obj.material = fresnelMat;
+          obj.raycast = () => undefined;
+        });
+        hologramShellRef.current = holoShell;
+
         alignLayer(muscular);
         alignLayer(holoShell);
+
+        // Place Smooth Faceless Holographic Head & Face Outline cleanly atop the neck using exact aligned matrix!
+        if (hasHiddenHeadMeshes && !headBox.isEmpty()) {
+          muscular.updateMatrix();
+          const rawHeadCenter = new THREE.Vector3();
+          const rawHeadSize = new THREE.Vector3();
+          headBox.getCenter(rawHeadCenter);
+          headBox.getSize(rawHeadSize);
+
+          const alignedHeadCenter = rawHeadCenter.clone().applyMatrix4(muscular.matrix);
+          const alignedHeadHeight = Math.max(0.2, (zUpRaw ? rawHeadSize.z : rawHeadSize.y) * scale * 1.04);
+          alignedHeadCenter.y += alignedHeadHeight * 0.04;
+
+          const smoothHead = createSmoothHologramHead(alignedHeadCenter, alignedHeadHeight, activeSex);
+          rootPivot.add(smoothHead);
+        }
 
         // Support embedded animations automatically if a rigged commercial GLB is dropped in
         if (asset.animations && asset.animations.length > 0) {
@@ -669,23 +810,23 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = true;
       } else if (mode === 'MUSCLE' && group && pSet.has(group)) {
-        // Primary targeted muscle: vivid glowing neon emerald + outer green aura
-        mat.color.setHex(0x34f5a4);
-        mat.emissive.setHex(0x10b981);
-        mat.emissiveIntensity = 0.85;
-        mat.roughness = 0.3;
+        // Primary targeted muscle: rich vivid neon emerald with sculpted fiber shading
+        mat.color.setHex(0x1fe88c);
+        mat.emissive.setHex(0x059669);
+        mat.emissiveIntensity = 0.56;
+        mat.roughness = 0.34;
         mat.transparent = false;
         mat.opacity = 1.0;
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = visualStyle === 'HOLOGRAM';
       } else if (mode === 'MUSCLE' && group && sSet.has(group)) {
-        // Secondary synergist: luminous cyan-blue
+        // Secondary synergist: crisp cyan-blue
         mat.color.setHex(0x38bdf8);
-        mat.emissive.setHex(0x0284c7);
-        mat.emissiveIntensity = 0.58;
-        mat.roughness = 0.32;
-        mat.transparent = true;
-        mat.opacity = 0.88;
+        mat.emissive.setHex(0x0369a1);
+        mat.emissiveIntensity = 0.46;
+        mat.roughness = 0.36;
+        mat.transparent = false;
+        mat.opacity = 1.0;
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = false;
       } else if (mode === 'FAT' && group && fatHighlightSet.has(group)) {
@@ -698,11 +839,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = false;
       } else if (visualStyle === 'HOLOGRAM' && mode === 'MUSCLE') {
-        // Sculpted dark charcoal unselected muscles inside the translucent blue Fresnel shell
-        mat.color.setHex(0x1b2333);
-        mat.emissive.setHex(0x0b1526);
-        mat.emissiveIntensity = 0.28;
-        mat.roughness = 0.46;
+        // Deep sculpted matte charcoal unselected muscles inside the glowing blue silhouette
+        mat.color.setHex(0x151c29);
+        mat.emissive.setHex(0x070d18);
+        mat.emissiveIntensity = 0.22;
+        mat.roughness = 0.5;
         mat.transparent = false;
         mat.opacity = 1.0;
         mat.depthWrite = true;

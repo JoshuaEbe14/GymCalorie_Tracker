@@ -34,8 +34,8 @@ export function resolveAnatomyModelSpec(sex: Sex): AnatomyModelSpec {
 }
 
 /**
- * Hides superficial enveloping sheets (fascia, bursae, septa, retinacula) so the
- * sculpted anatomical muscles underneath are crisp and clearly visible like a medical atlas.
+ * Hides superficial enveloping sheets (fascia, bursae, septa, retinacula, platysma) so the
+ * sculpted anatomical muscles underneath are crisp and clearly visible.
  */
 export function isObstructiveConnectiveMesh(rawName: string): boolean {
   const n = rawName.toLowerCase();
@@ -48,7 +48,23 @@ export function isObstructiveConnectiveMesh(rawName: string): boolean {
     n.includes('aponeurosis') ||
     n.includes('ligament') ||
     n.includes('membrane') ||
-    n.includes('arch')
+    n.includes('arch') ||
+    n.includes('platysma')
+  );
+}
+
+/**
+ * Identifies exposed facial, cranial, jaw, eye, and throat muscles in anatomical scans
+ * so they can be replaced with a clean, smooth holographic head & face silhouette
+ * (avoiding an exposed skull/eye-socket look while keeping neck SCM & traps intact).
+ */
+export function isHeadOrFacialMesh(rawName: string): boolean {
+  const n = rawName.toLowerCase();
+  if (n.includes('sternocleidomastoid') || n.includes('trapezius') || n.includes('scalene')) {
+    return false;
+  }
+  return /orbicul|zygomat|nasal|frontal|occipit|temporal|masseter|buccin|labii|mental|risor|procer|corrug|auricul|epicran|pteryg|digastr|mylohy|geniohy|stylohy|palpeb|anguli|scalp|galea|pharyn|laryn|thyro-?aryten|crico|thyrohy|sternohy|sternothyr|omohy|gloss|lingual|uvul|palat|rectus ocul|oblique.*eye|stapedius|tensor tympani|levator veli|salpingo|aryepiglott|vocalis|depressor septi|compressor naris|dilator naris|caninus|incisiv|modiolus/i.test(
+    n
   );
 }
 
