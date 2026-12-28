@@ -179,8 +179,8 @@ export const TrainingView: React.FC = () => {
   // Previous-lift lookup from completed workouts (shows last logged top working set per exercise)
   const previousLiftByExercise = useMemo(() => {
     const map: Record<string, { weightKg: number; reps: number; e1rm: number; date: string }> = {};
-    for (const wk of state.completedWorkouts) {
-      for (const s of wk.sets) {
+    for (const wk of state.completedWorkouts ?? []) {
+      for (const s of wk.sets ?? []) {
         if (s.setType !== 'WORKING' || map[s.exerciseId]) continue;
         map[s.exerciseId] = {
           weightKg: s.weightKg,

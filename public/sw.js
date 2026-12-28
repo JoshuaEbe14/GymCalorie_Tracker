@@ -1,4 +1,4 @@
-const CACHE_NAME = 'evidfit-shell-v1';
+const CACHE_NAME = 'evidfit-shell-v2';
 const DEMO_CLIP_CACHE = 'evidfit-exercise-clips-v1';
 const APP_SHELL = [
   '/',
@@ -37,20 +37,40 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML navigation, stale-while-revalidate for static assets
-  if (request.mode === 'navigate') {
+  // Never intercept Vite dev / HMR module paths
+  if (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
+
+  // Network-first for HTML navigation and JS/CSS bundles so lazy-loaded chunks never go stale
+  const isCodeOrHtml =
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('.html');
+
+  if (isCodeOrHtml) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
           return response;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(() =>
+          caches.match(request).then((hit) => hit || (request.mode === 'navigate' ? caches.match('/index.html') : undefined))
+        )
     );
     return;
   }
 
+  // Stale-while-revalidate for static binary assets (3D GLBs, icons, Draco WASM)
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)

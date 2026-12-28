@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { MuscleGroup, Sex } from '../domain/types';
 import type { CameraPreset } from './ClinicalAnatomy3D';
+import { ErrorBoundary } from './ErrorBoundary';
+import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
 const LazyAnatomy3D = lazy(() =>
   import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
@@ -139,34 +141,45 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
       </div>
 
       {/* Lazy-Loaded 3D Transparent Muscular Exoskeleton + Selective Muscle Highlighting */}
-      <Suspense
+      <ErrorBoundary
         fallback={
-          <div
-            className="cyber-stage"
-            style={{
-              height: 385,
-              display: 'grid',
-              placeItems: 'center',
-              color: '#94a3b8',
-              fontSize: '0.86rem',
-            }}
-          >
-            Loading 3D Anatomy View…
-          </div>
+          <MuscleMap2DFallback
+            sex={sex}
+            primaryMuscles={activePrimary}
+            secondaryMuscles={activeSecondary}
+            onSelectMuscle={handleRingClick}
+          />
         }
       >
-        <LazyAnatomy3D
-          mode="MUSCLE"
-          sex={sex}
-          visualStyle="HOLOGRAM"
-          primaryMuscles={activePrimary}
-          secondaryMuscles={activeSecondary}
-          shellOpacity={shellOpacity}
-          heightPx={385}
-          initialPreset={initialPreset}
-          onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
-        />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div
+              className="cyber-stage"
+              style={{
+                height: 385,
+                display: 'grid',
+                placeItems: 'center',
+                color: '#94a3b8',
+                fontSize: '0.86rem',
+              }}
+            >
+              Loading 3D Anatomy View…
+            </div>
+          }
+        >
+          <LazyAnatomy3D
+            mode="MUSCLE"
+            sex={sex}
+            visualStyle="HOLOGRAM"
+            primaryMuscles={activePrimary}
+            secondaryMuscles={activeSecondary}
+            shellOpacity={shellOpacity}
+            heightPx={385}
+            initialPreset={initialPreset}
+            onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
+          />
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Shell Transparency Control */}
       <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.45rem' }}>

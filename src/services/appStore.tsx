@@ -814,6 +814,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState({
           ...starter,
           ...saved,
+          profile: {
+            ...starter.profile,
+            ...saved.profile,
+            safetyFlags: { ...starter.profile.safetyFlags, ...(saved.profile.safetyFlags ?? {}) },
+            gamificationSettings: {
+              ...starter.profile.gamificationSettings,
+              ...(saved.profile.gamificationSettings ?? {}),
+            },
+            notificationSettings: {
+              ...starter.profile.notificationSettings,
+              ...(saved.profile.notificationSettings ?? {}),
+            },
+          },
+          dietaryProfile: { ...starter.dietaryProfile, ...(saved.dietaryProfile ?? {}) },
           oneRepMaxes: saved.oneRepMaxes ?? starter.oneRepMaxes,
           trainingGoalPreset: saved.trainingGoalPreset ?? starter.trainingGoalPreset,
           smartwatch: saved.smartwatch ?? starter.smartwatch,

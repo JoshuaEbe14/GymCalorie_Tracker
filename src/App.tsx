@@ -16,6 +16,7 @@ import {
 import { NativeBridge } from './adapters/nativeBridge';
 import { CoachView } from './components/CoachView';
 import { DashboardView } from './components/DashboardView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { NutritionView } from './components/NutritionView';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { ProgressView } from './components/ProgressView';
@@ -235,13 +236,15 @@ const AppShell: React.FC = () => {
         </header>
 
         <main className="content-container">
-          {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
-          {activeTab === 'nutrition' && <NutritionView />}
-          {activeTab === 'training' && <TrainingView />}
-          {activeTab === 'reports' && <ReportsView />}
-          {activeTab === 'progress' && <ProgressView />}
-          {activeTab === 'coach' && <CoachView />}
-          {activeTab === 'settings' && <SettingsView />}
+          <ErrorBoundary key={activeTab} title="Page failed to load">
+            {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
+            {activeTab === 'nutrition' && <NutritionView />}
+            {activeTab === 'training' && <TrainingView />}
+            {activeTab === 'reports' && <ReportsView />}
+            {activeTab === 'progress' && <ProgressView />}
+            {activeTab === 'coach' && <CoachView />}
+            {activeTab === 'settings' && <SettingsView />}
+          </ErrorBoundary>
         </main>
       </div>
 

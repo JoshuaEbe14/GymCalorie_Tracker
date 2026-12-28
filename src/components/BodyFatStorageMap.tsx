@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useState } from 'react';
 import { Flame, ScanLine, ShieldCheck } from 'lucide-react';
 import type { BodyFatDistributionRegion, BodyFatStorageAnalysis } from '../domain/nutritionQuality';
 import type { Sex } from '../domain/types';
+import { ErrorBoundary } from './ErrorBoundary';
+import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
 const LazyAnatomy3D = lazy(() =>
   import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
@@ -68,34 +70,44 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
         )}
       </div>
 
-      {/* Lazy-Loaded 3D Transparent Muscle Exoskeleton + Highlighted Visceral & Subcutaneous Fat Regions */}
-      <Suspense
+      {/* Lazy-Loaded 3D Hologram Body + Highlighted Visceral & Subcutaneous Fat Regions */}
+      <ErrorBoundary
         fallback={
-          <div
-            className="cyber-stage"
-            style={{
-              height: 365,
-              display: 'grid',
-              placeItems: 'center',
-              color: '#94a3b8',
-              fontSize: '0.86rem',
-            }}
-          >
-            Loading 3D Anatomy View…
-          </div>
+          <MuscleMap2DFallback
+            sex={sex}
+            primaryMuscles={selectedRegionId === 'LOWER_SUBQ' ? ['GLUTES', 'QUADS'] : selectedRegionId === 'UPPER_SUBQ' ? ['BICEPS', 'TRICEPS'] : ['ABS', 'CHEST']}
+            secondaryMuscles={[]}
+          />
         }
       >
-        <LazyAnatomy3D
-          mode="FAT"
-          sex={sex}
-          visualStyle="HOLOGRAM"
-          selectedFatRegion={selectedRegionId}
-          visceralFatAreaCm2={analysis.visceralFatAreaCm2}
-          shellOpacity={shellOpacity}
-          heightPx={365}
-          initialPreset="FRONT"
-        />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div
+              className="cyber-stage"
+              style={{
+                height: 365,
+                display: 'grid',
+                placeItems: 'center',
+                color: '#94a3b8',
+                fontSize: '0.86rem',
+              }}
+            >
+              Loading 3D Anatomy View…
+            </div>
+          }
+        >
+          <LazyAnatomy3D
+            mode="FAT"
+            sex={sex}
+            visualStyle="HOLOGRAM"
+            selectedFatRegion={selectedRegionId}
+            visceralFatAreaCm2={analysis.visceralFatAreaCm2}
+            shellOpacity={shellOpacity}
+            heightPx={365}
+            initialPreset="FRONT"
+          />
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Transparent Muscle Exoskeleton Opacity Control */}
       <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.75rem' }}>
