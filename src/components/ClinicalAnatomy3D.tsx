@@ -83,13 +83,13 @@ function loadCachedGlb(url: string): Promise<CachedGltfAsset> {
 }
 
 /**
- * Custom GLSL Fresnel Holographic Outer Shell Shader — uses WORLD-SPACE inflation
- * so the head and body have the exact same rim thickness regardless of GLB scale.
+ * View-space Fresnel Outer Contour Shader — uses `normalMatrix` + `DoubleSide`
+ * so both left (negative-scaled) and right meshes inflate outward uniformly.
  */
 function createFresnelShellMaterial(
   glowColorHex: number,
-  rimStrength = 0.62,
-  worldInflate = 0.009
+  rimStrength = 0.5,
+  worldInflate = 0.007
 ): THREE.ShaderMaterial {
   const col = new THREE.Color(glowColorHex);
   return new THREE.ShaderMaterial({
@@ -100,32 +100,33 @@ function createFresnelShellMaterial(
     },
     vertexShader: `
       uniform float uWorldInflate;
-      varying vec3 vNormalWorld;
+      varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vNormalWorld = normalize(mat3(modelMatrix) * normal);
-        worldPos.xyz += vNormalWorld * uWorldInflate;
-        vViewDir = normalize(cameraPosition - worldPos.xyz);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        vec3 viewN = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        mvPos.xyz += viewN * uWorldInflate;
+        vNormalView = viewN;
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uRimStrength;
-      varying vec3 vNormalWorld;
+      varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
-        float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
-        float fresnel = pow(1.0 - ndotv, 2.8);
-        float alpha = clamp(fresnel * uRimStrength, 0.0, 0.72);
+        float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float fresnel = pow(1.0 - ndotv, 2.7);
+        float alpha = clamp(fresnel * uRimStrength, 0.0, 0.65);
         gl_FragColor = vec4(uColor * (0.75 + fresnel * 0.85), alpha);
       }
     `,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -226,10 +227,10 @@ function buildRealMannequinHead(
 }
 
 /**
- * World-space Additive Neon Aura Material cloned onto highlighted muscles so they
- * radiate a crisp, vivid neon glow (emerald for primary, cyan for secondary) regardless of GLB scale.
+ * View-space Additive Neon Aura Material using `normalMatrix` + `DoubleSide` so BOTH
+ * left (.l mirrored) and right (.r) highlighted muscles glow evenly with zero artifacts.
  */
-function createMuscleGlowAuraMaterial(colorHex: number, worldInflate = 0.0085): THREE.ShaderMaterial {
+function createMuscleGlowAuraMaterial(colorHex: number, worldInflate = 0.0065): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
@@ -237,30 +238,31 @@ function createMuscleGlowAuraMaterial(colorHex: number, worldInflate = 0.0085): 
     },
     vertexShader: `
       uniform float uWorldInflate;
-      varying vec3 vNormalWorld;
+      varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vNormalWorld = normalize(mat3(modelMatrix) * normal);
-        worldPos.xyz += vNormalWorld * uWorldInflate;
-        vViewDir = normalize(cameraPosition - worldPos.xyz);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        vec3 viewN = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        mvPos.xyz += viewN * uWorldInflate;
+        vNormalView = viewN;
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
-      varying vec3 vNormalWorld;
+      varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
-        float fresnel = pow(1.0 - abs(dot(normalize(vNormalWorld), normalize(vViewDir))), 1.35);
-        float alpha = clamp(0.18 + fresnel * 0.55, 0.0, 0.72);
-        gl_FragColor = vec4(uColor * 1.15, alpha);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.45);
+        float alpha = clamp(0.14 + fresnel * 0.48, 0.0, 0.62);
+        gl_FragColor = vec4(uColor * 1.1, alpha);
       }
     `,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -337,7 +339,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   secondaryMuscles = [],
   selectedFatRegion = 'VISCERAL',
   visceralFatAreaCm2 = 55,
-  shellOpacity = 0.22,
+  shellOpacity = 0.32,
   visualStyle: initialVisualStyle = 'XRAY',
   heightPx = 385,
   initialPreset = 'FRONT',
@@ -623,26 +625,23 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         alignLayer(muscular);
         alignLayer(holoShell);
 
-        // Place Real 3D-Scanned Human Mannequin Head cleanly atop the neck using exact aligned matrix!
+        // Place Real 3D-Scanned Human Mannequin Head at exact anatomical 1:7.5 crown-to-neck proportions
         headMeshRef.current = null;
         headRimRef.current = null;
-        if (hasHiddenHeadMeshes && !headBox.isEmpty() && headAsset?.scene) {
-          muscular.updateMatrix();
-          const rawHeadCenter = new THREE.Vector3();
-          const rawHeadSize = new THREE.Vector3();
-          headBox.getCenter(rawHeadCenter);
-          headBox.getSize(rawHeadSize);
-
-          const alignedHeadCenter = rawHeadCenter.clone().applyMatrix4(muscular.matrix);
-          const alignedHeadHeight = Math.max(0.22, (zUpRaw ? rawHeadSize.z : rawHeadSize.y) * scale * 1.14);
-          // Slight vertical alignment so the mannequin chin & neck merge smoothly into SCM
-          alignedHeadCenter.y -= alignedHeadHeight * 0.04;
-          alignedHeadCenter.z += alignedHeadHeight * 0.03;
+        if (hasHiddenHeadMeshes && headAsset?.scene) {
+          // Total aligned standing height is 1.80 units (feet at -0.90, crown at +0.90)
+          const alignedCrownY = (zUpRaw ? size.z : size.y) * scale * 0.5;
+          const targetHeadHeight = (zUpRaw ? size.z : size.y) * scale * (activeSex === 'FEMALE' ? 0.148 : 0.154);
+          const alignedHeadCenter = new THREE.Vector3(
+            0,
+            alignedCrownY - targetHeadHeight * 0.5,
+            0.012
+          );
 
           const { group: realHead, headMesh, rimMesh } = buildRealMannequinHead(
             headAsset.scene,
             alignedHeadCenter,
-            alignedHeadHeight,
+            targetHeadHeight,
             activeSex,
             fresnelMat
           );
@@ -808,15 +807,15 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     );
 
     const isSolidHologram = visualStyle === 'HOLOGRAM';
-    // Keep crisp translucent blue Fresnel rim outline visible in BOTH Transparent & Solid modes!
+    // In Transparent Mannequin mode (32% glass), hide the noisy 400-muscle duplicate shell so the glass body is crystal-clear!
     if (hologramShellRef.current) {
-      hologramShellRef.current.visible = true;
+      hologramShellRef.current.visible = isSolidHologram;
     }
     if (headRimRef.current) {
       headRimRef.current.visible = true;
     }
 
-    // Keep head material 100% consistent with the unselected body in BOTH Transparent Mannequin & Solid modes!
+    // Keep head material 100% consistent with the unselected body in BOTH Transparent Mannequin (32%) & Solid modes!
     if (headMeshRef.current) {
       const hMat = headMeshRef.current.material as THREE.MeshStandardMaterial;
       if (isSolidHologram) {
@@ -829,11 +828,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         hMat.opacity = 1.0;
         hMat.depthWrite = true;
       } else {
-        // Transparent glass mannequin head matching the transparent body
-        hMat.color.setHex(0x60a5fa);
+        // Transparent glass mannequin head matching the 32% transparent body
+        hMat.color.setHex(0x7dd3fc);
         hMat.emissive.setHex(0x0f2942);
         hMat.emissiveIntensity = 0.34;
-        hMat.roughness = 0.22;
+        hMat.roughness = 0.24;
         hMat.metalness = 0.12;
         hMat.transparent = true;
         hMat.opacity = shellOpacity;
@@ -925,11 +924,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         mat.depthWrite = true;
         if (glowMesh) glowMesh.visible = false;
       } else {
-        // Transparent glass mannequin body (default on BOTH Workout & Diary pages!)
-        mat.color.setHex(0x60a5fa);
+        // Clean 32% transparent glass mannequin body (default on BOTH Workout & Diary pages!)
+        mat.color.setHex(0x7dd3fc);
         mat.emissive.setHex(0x0f2942);
         mat.emissiveIntensity = 0.34;
-        mat.roughness = 0.22;
+        mat.roughness = 0.24;
         mat.metalness = 0.12;
         mat.transparent = true;
         mat.opacity = shellOpacity;

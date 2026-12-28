@@ -387,7 +387,7 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
               visualStyle="XRAY"
               primaryMuscles={exercise.primaryMuscles}
               secondaryMuscles={exercise.secondaryMuscles}
-              shellOpacity={0.22}
+              shellOpacity={0.32}
               heightPx={240}
               initialPreset={initialPreset}
             />

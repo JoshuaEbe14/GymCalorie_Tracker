@@ -23,7 +23,6 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
   onLoadSampleInBody,
 }) => {
   const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id']>('TRUNK_SUBQ');
-  const [shellOpacity, setShellOpacity] = useState(0.22);
 
   const activeRegion =
     analysis.regions.find((r) => r.id === selectedRegionId) ?? analysis.regions[0];
@@ -102,32 +101,12 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
             visualStyle="XRAY"
             selectedFatRegion={selectedRegionId}
             visceralFatAreaCm2={analysis.visceralFatAreaCm2}
-            shellOpacity={shellOpacity}
+            shellOpacity={0.32}
             heightPx={365}
             initialPreset="FRONT"
           />
         </Suspense>
       </ErrorBoundary>
-
-      {/* Transparent Muscle Exoskeleton Opacity Control */}
-      <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.75rem' }}>
-        <label htmlFor="fat-xray-slider" style={{ fontSize: '0.76rem', color: '#94a3b8', fontWeight: 600 }}>
-          Muscle Shell Transparency
-        </label>
-        <input
-          id="fat-xray-slider"
-          type="range"
-          min={0.08}
-          max={0.45}
-          step={0.02}
-          value={shellOpacity}
-          onChange={(e) => setShellOpacity(Number(e.target.value))}
-          style={{ flex: 1, maxWidth: 180 }}
-        />
-        <span className="tabular" style={{ fontSize: '0.76rem', color: '#fbbf24', fontWeight: 700 }}>
-          {Math.round(shellOpacity * 100)}%
-        </span>
-      </div>
 
       {/* Interactive Anatomical Fat Depot Cards */}
       <div className="grid-2" style={{ gap: '0.55rem' }}>

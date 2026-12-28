@@ -49,7 +49,6 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
 }) => {
   const [selectedRingMuscle, setSelectedRingMuscle] = useState<MuscleGroup | null>(null);
   const [tappedClinical, setTappedClinical] = useState<string | null>(null);
-  const [shellOpacity, setShellOpacity] = useState(0.22);
 
   const activePrimary = useMemo(
     () => (selectedRingMuscle ? [selectedRingMuscle] : primaryMuscles),
@@ -173,33 +172,13 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             visualStyle="XRAY"
             primaryMuscles={activePrimary}
             secondaryMuscles={activeSecondary}
-            shellOpacity={shellOpacity}
+            shellOpacity={0.32}
             heightPx={385}
             initialPreset={initialPreset}
             onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
           />
         </Suspense>
       </ErrorBoundary>
-
-      {/* Shell Transparency Control */}
-      <div className="row-between" style={{ gap: '0.65rem', marginBottom: '0.45rem' }}>
-        <label htmlFor="muscle-shell-slider" style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 600 }}>
-          Muscle Shell Transparency
-        </label>
-        <input
-          id="muscle-shell-slider"
-          type="range"
-          min={0.08}
-          max={0.45}
-          step={0.02}
-          value={shellOpacity}
-          onChange={(e) => setShellOpacity(Number(e.target.value))}
-          style={{ flex: 1, maxWidth: 170 }}
-        />
-        <span className="tabular" style={{ fontSize: '0.74rem', color: '#22f39b', fontWeight: 700 }}>
-          {Math.round(shellOpacity * 100)}%
-        </span>
-      </div>
 
       {/* Bottom Neon Emerald Muscle Stimulus Rings */}
       <div className="cyber-rings-scroller" role="list" aria-label="Weekly muscle stimulus rings">
