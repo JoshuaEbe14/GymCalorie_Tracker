@@ -126,105 +126,102 @@ function createFresnelShellMaterial(glowColorHex: number, rimStrength = 0.68): T
 }
 
 /**
- * Builds a sleek, smooth, faceless holographic human head & subtle face outline
- * (cranium, gentle brow, subtle nose bridge & chin taper — zero exposed skull or hollow eyes),
- * matching the translucent holographic mannequin silhouette in modern fitness apps.
+ * Builds a realistic, non-skull holographic human mannequin head from the bundled
+ * 3D-scanned `head_mannequin.glb` (Lee Perry-Smith scan, CC BY 3.0).
+ * Trims off the lower bust below mid-neck (y < -1.15) so only the real human
+ * head, face contour (brow, nose, lips, ears, jawline), and upper neck sit cleanly
+ * atop the muscular body — zero skull, zero alien sphere.
  */
-function createSmoothHologramHead(
+function buildRealMannequinHead(
+  headScene: THREE.Group,
   headCenter: THREE.Vector3,
-  headHeight: number,
+  targetHeadHeight: number,
   sex: Sex
 ): THREE.Group {
   const isFemale = sex === 'FEMALE';
   const group = new THREE.Group();
-  group.name = 'Smooth Hologram Head Outline';
+  group.name = 'Realistic Human Mannequin Head';
 
-  // Sculpt a smooth anatomical head from a high-segment sphere
-  const geom = new THREE.SphereGeometry(1, 44, 36);
-  const pos = geom.attributes.position;
-  const v = new THREE.Vector3();
+  let srcMesh: THREE.Mesh | null = null;
+  headScene.traverse((obj) => {
+    if (!srcMesh && obj instanceof THREE.Mesh && obj.geometry) {
+      srcMesh = obj;
+    }
+  });
+  if (!srcMesh) return group;
 
-  for (let i = 0; i < pos.count; i += 1) {
-    v.fromBufferAttribute(pos, i);
-    const y = v.y; // -1 (chin) .. +1 (crown)
-    const x = v.x;
-    const z = v.z; // +z = front face, -z = back of head
+  const baseGeom = (srcMesh as THREE.Mesh).geometry.clone();
+  const posAttr = baseGeom.attributes.position;
+  const idxAttr = baseGeom.index;
 
-    // Base cranium ellipsoid proportions
-    let sx = isFemale ? 0.67 : 0.71;
-    let sy = 1.0;
-    let sz = isFemale ? 0.79 : 0.82;
-
-    // Taper smoothly from cheekbones down into jawline & chin
-    if (y < 0.05) {
-      const jawT = Math.min(1, (0.05 - y) / 1.05);
-      const jawNarrow = isFemale ? 0.44 : 0.36;
-      sx *= 1 - jawT * jawNarrow;
-      // Gently pull chin slightly forward and soften back-of-neck curve
-      if (z < 0) {
-        sz *= 1 - jawT * 0.34;
-      } else {
-        sz *= 1 - jawT * 0.14;
+  // Clip out the shoulder/collar bust triangles below mid-neck (y < -1.15)
+  const NECK_CUT_Y = -1.15;
+  if (idxAttr && posAttr) {
+    const kept: number[] = [];
+    for (let i = 0; i < idxAttr.count; i += 3) {
+      const a = idxAttr.getX(i);
+      const b = idxAttr.getX(i + 1);
+      const c = idxAttr.getX(i + 2);
+      if (
+        posAttr.getY(a) >= NECK_CUT_Y &&
+        posAttr.getY(b) >= NECK_CUT_Y &&
+        posAttr.getY(c) >= NECK_CUT_Y
+      ) {
+        kept.push(a, b, c);
       }
     }
-
-    // Slight fullness at upper back cranium (occiput)
-    if (y > 0.1 && z < 0) {
-      sz *= 1 + Math.sin(Math.min(1, y) * Math.PI) * 0.08;
-    }
-
-    let nx = x * sx;
-    let ny = y * sy;
-    let nz = z * sz;
-
-    // Subtle smooth nose ridge contour on front centerline (not a skull!)
-    if (z > 0.45 && Math.abs(x) < 0.24 && y > -0.35 && y < 0.14) {
-      const noseX = Math.exp(-Math.pow(x / 0.11, 2));
-      const noseY = Math.exp(-Math.pow((y + 0.1) / 0.16, 2));
-      nz += noseX * noseY * (isFemale ? 0.085 : 0.105);
-    }
-
-    // Subtle smooth brow & cheekbone contour
-    if (z > 0.35 && y > 0.05 && y < 0.32) {
-      const brow = Math.exp(-Math.pow((y - 0.16) / 0.09, 2)) * Math.exp(-Math.pow(x / 0.45, 2));
-      nz += brow * (isFemale ? 0.025 : 0.045);
-    }
-
-    // Gentle chin rounding
-    if (y < -0.68 && z > 0) {
-      ny += 0.03 * (1 - Math.abs(x));
-    }
-
-    pos.setXYZ(i, nx, ny, nz);
+    baseGeom.setIndex(kept);
   }
-  pos.needsUpdate = true;
-  geom.computeVertexNormals();
 
-  // Inner dark translucent glass face core
-  const innerMat = new THREE.MeshStandardMaterial({
-    color: 0x0b1526,
-    emissive: 0x0c2240,
-    emissiveIntensity: 0.45,
-    roughness: 0.28,
-    metalness: 0.15,
+  // Gently soften jawline/width when rendering the female profile
+  if (isFemale && posAttr) {
+    for (let i = 0; i < posAttr.count; i += 1) {
+      let x = posAttr.getX(i);
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      const jawFactor = y < 0.7 ? Math.max(0, Math.min(1, (0.7 - y) / 1.85)) : 0;
+      x *= 0.94 - jawFactor * 0.06;
+      posAttr.setXYZ(i, x, y, z * 0.96);
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  baseGeom.computeVertexNormals();
+  baseGeom.computeBoundingBox();
+  const hBox = baseGeom.boundingBox ?? new THREE.Box3();
+  const hSize = new THREE.Vector3();
+  const hCenter = new THREE.Vector3();
+  hBox.getSize(hSize);
+  hBox.getCenter(hCenter);
+
+  // Center geometry at origin so scaling & placement are exact
+  baseGeom.translate(-hCenter.x, -hCenter.y, -hCenter.z);
+
+  // Realistic dark translucent mannequin surface (shows subtle human brow, nose, lips & jaw)
+  const mannequinMat = new THREE.MeshStandardMaterial({
+    color: 0x101c30,
+    emissive: 0x0b1f3a,
+    emissiveIntensity: 0.42,
+    roughness: 0.36,
+    metalness: 0.14,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.86,
     depthWrite: true,
   });
-  const innerHead = new THREE.Mesh(geom, innerMat);
-  innerHead.raycast = () => undefined;
+  const headMesh = new THREE.Mesh(baseGeom, mannequinMat);
+  headMesh.raycast = () => undefined;
 
-  // Outer glowing holographic cyan-blue Fresnel outline
-  const outerRimMat = createFresnelShellMaterial(0x60a5fa, 0.85);
-  outerRimMat.uniforms.uInflate.value = 0.025;
-  const outerHead = new THREE.Mesh(geom, outerRimMat);
-  outerHead.raycast = () => undefined;
+  // Crisp glowing blue Fresnel hologram contour rim around the human head & face outline
+  const rimMat = createFresnelShellMaterial(0x60a5fa, 0.78);
+  rimMat.uniforms.uInflate.value = 0.035;
+  const rimMesh = new THREE.Mesh(baseGeom, rimMat);
+  rimMesh.raycast = () => undefined;
 
-  group.add(innerHead);
-  group.add(outerHead);
+  group.add(headMesh);
+  group.add(rimMesh);
 
-  const halfH = Math.max(0.09, headHeight * 0.52);
-  group.scale.setScalar(halfH);
+  const headScale = Math.max(0.01, targetHeadHeight / Math.max(0.001, hSize.y));
+  group.scale.setScalar(headScale);
   group.position.copy(headCenter);
   return group;
 }
@@ -508,10 +505,11 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
 
     Promise.all([
       loadMuscularAsset(),
+      loadCachedGlb('/models/head_mannequin.glb').catch(() => null),
       loadCachedGlb('/models/skeletal.glb').catch(() => null),
       mode === 'FAT' ? loadCachedGlb('/models/visceral.glb').catch(() => null) : Promise.resolve(null),
     ])
-      .then(([{ asset, usedCommercial }, skeletalAsset, visceralAsset]) => {
+      .then(([{ asset, usedCommercial }, headAsset, skeletalAsset, visceralAsset]) => {
         if (disposed || !asset?.scene) return;
 
         const muscular = asset.scene;
@@ -618,8 +616,8 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         alignLayer(muscular);
         alignLayer(holoShell);
 
-        // Place Smooth Faceless Holographic Head & Face Outline cleanly atop the neck using exact aligned matrix!
-        if (hasHiddenHeadMeshes && !headBox.isEmpty()) {
+        // Place Real 3D-Scanned Human Mannequin Head cleanly atop the neck using exact aligned matrix!
+        if (hasHiddenHeadMeshes && !headBox.isEmpty() && headAsset?.scene) {
           muscular.updateMatrix();
           const rawHeadCenter = new THREE.Vector3();
           const rawHeadSize = new THREE.Vector3();
@@ -627,11 +625,18 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           headBox.getSize(rawHeadSize);
 
           const alignedHeadCenter = rawHeadCenter.clone().applyMatrix4(muscular.matrix);
-          const alignedHeadHeight = Math.max(0.2, (zUpRaw ? rawHeadSize.z : rawHeadSize.y) * scale * 1.04);
-          alignedHeadCenter.y += alignedHeadHeight * 0.04;
+          const alignedHeadHeight = Math.max(0.22, (zUpRaw ? rawHeadSize.z : rawHeadSize.y) * scale * 1.14);
+          // Slight vertical alignment so the mannequin chin & neck merge smoothly into SCM
+          alignedHeadCenter.y -= alignedHeadHeight * 0.04;
+          alignedHeadCenter.z += alignedHeadHeight * 0.03;
 
-          const smoothHead = createSmoothHologramHead(alignedHeadCenter, alignedHeadHeight, activeSex);
-          rootPivot.add(smoothHead);
+          const realHead = buildRealMannequinHead(
+            headAsset.scene,
+            alignedHeadCenter,
+            alignedHeadHeight,
+            activeSex
+          );
+          rootPivot.add(realHead);
         }
 
         // Support embedded animations automatically if a rigged commercial GLB is dropped in
@@ -1067,7 +1072,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       <div style={{ fontSize: '0.67rem', color: '#64748b', textAlign: 'right', marginBottom: '0.25rem' }}>
         {show2D
           ? `Lightweight 2D ${activeSex === 'FEMALE' ? 'Female' : 'Male'} Muscle Map`
-          : `3D Anatomy Model: ${loadedSourceLabel} (Z-Anatomy CC-BY-SA 4.0 / GLB Pack Compatible)`}
+          : `3D Anatomy: ${loadedSourceLabel} (Z-Anatomy CC-BY-SA 4.0 · Head Scan CC-BY 3.0)`}
       </div>
     </div>
   );
