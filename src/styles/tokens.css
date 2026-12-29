@@ -3,7 +3,7 @@
  *
  * Three colour themes, picked by tab (App.tsx sets `data-section` on <html>):
  *   core       navy + baby blue      Today, Trends, Reports, Coach, Settings
- *   training   dark maroon + black   Workout
+ *   training   navy + neon cyan      Workout
  *   nutrition  beige cream + black   Diary
  *
  * Dark is the default appearance: the dark colour of each pair carries the page and the lighter
@@ -41,11 +41,9 @@
   --accent-light: #2563eb;
 
   --brand-glow: rgba(137, 207, 240, 0.26);
-  /* Outline of filled buttons; only needed where the fill is close to the card colour */
-  --brand-btn-border: transparent;
 
-  /* Always-dark panels around the 3D anatomy model (same in light mode).
-     --hud-accent / --hud-accent-2 must match `primary` / `secondary` in components/sectionTheme.ts */
+  /* Always-dark panels around the 3D anatomy model (same in light mode). The model's own colours
+     are in components/sectionTheme.ts; --hud-stage must match its `backdrop`. */
   --hud-bg: #060b14;
   --hud-stage: #04070d;
   --hud-panel: rgba(8, 16, 29, 0.82);
@@ -113,53 +111,41 @@
   --sidebar-width: 248px;
 }
 
-/* ── training (Workout): dark maroon + black ──────────────────────────────── */
+/* ── training (Workout): navy + neon cyan ─────────────────────────────────── */
+/* Page and card colours are the navy of the core theme; only the accent changes, to match the
+   neon-cyan muscles of the 3D model. */
 :root[data-section='training'] {
-  --bg-dark: #070304;
-  --surface-dark: #1d0a10;
-  --surface-subtle-dark: #2a0e17;
-  --border-dark: #4a1826;
-  --text-dark: #fbeff1;
-  --text-muted-dark: #bd9ea5;
-  /* Maroon itself is too dark to read as text on black, so text and icons use a light tint of it */
-  --brand-dark: #ec8497;
-  --brand-btn-bg-dark: #8e1b33;
-  --brand-btn-hover-dark: #a82241;
-  --brand-btn-deep-dark: #560d1d;
-  --brand-text-dark: #fff3f5;
+  --brand-dark: #22d3ee;
+  --brand-btn-bg-dark: #22d3ee;
+  --brand-btn-hover-dark: #67e8f9;
+  --brand-btn-deep-dark: #0e8fb3;
+  --brand-text-dark: #04121f;
   /* Same as the 3D model's secondary highlight, so "+ secondary muscle" tags match it */
-  --accent-dark: #ffc27a;
+  --accent-dark: #a78bfa;
 
-  --bg-light: #faf4f5;
-  --surface-light: #ffffff;
-  --surface-subtle-light: #f5e8ea;
-  --border-light: #e8d2d6;
-  --text-light: #2a0d14;
-  --text-muted-light: #7a5a61;
-  --brand-light: #8e1b33;
-  --brand-btn-bg-light: #8e1b33;
-  --brand-btn-hover-light: #a82241;
-  --brand-btn-deep-light: #560d1d;
+  /* Dark enough to stay readable as text on its own tint (muscle tags, the current nav item) */
+  --brand-light: #155e75;
+  --brand-btn-bg-light: #155e75;
+  --brand-btn-hover-light: #0e7490;
+  --brand-btn-deep-light: #164e63;
   --brand-text-light: #ffffff;
-  --accent-light: #9a3412;
+  --accent-light: #6d28d9;
 
-  --brand-glow: rgba(190, 40, 75, 0.36);
-  /* Maroon buttons sit on maroon cards, so a lighter edge marks where the button ends */
-  --brand-btn-border: rgba(236, 132, 151, 0.5);
+  --brand-glow: rgba(34, 211, 238, 0.3);
 
-  --hud-bg: #0b0406;
-  --hud-stage: #070304;
-  --hud-panel: rgba(22, 7, 11, 0.84);
-  --hud-chip: rgba(42, 14, 23, 0.78);
-  --hud-track: #3a1620;
-  --hud-line: rgba(236, 132, 151, 0.05);
-  --hud-border: rgba(236, 132, 151, 0.22);
-  --hud-text: #fbeff1;
-  --hud-text-soft: #e6d0d5;
-  --hud-muted: #b99ba2;
-  --hud-faint: #8a6a72;
-  --hud-accent: #f43f5e;
-  --hud-accent-2: #ffc27a;
+  --hud-bg: #050a16;
+  --hud-stage: #030712;
+  --hud-panel: rgba(7, 14, 30, 0.84);
+  --hud-chip: rgba(15, 25, 48, 0.78);
+  --hud-track: #1b2a4a;
+  --hud-line: rgba(34, 230, 255, 0.05);
+  --hud-border: rgba(34, 230, 255, 0.22);
+  --hud-text: #f4f9ff;
+  --hud-text-soft: #cdd9ee;
+  --hud-muted: #93a6c8;
+  --hud-faint: #62759a;
+  --hud-accent: #22e6ff;
+  --hud-accent-2: #a78bfa;
 }
 
 /* ── nutrition (Diary): beige cream + black ───────────────────────────────── */

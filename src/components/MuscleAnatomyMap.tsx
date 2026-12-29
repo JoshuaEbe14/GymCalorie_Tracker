@@ -5,6 +5,7 @@ import type { MuscleGroup, Sex } from '../domain/types';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { MuscleStructureInfo } from './MuscleHologram3D';
 import { MuscleMap2DFallback } from './MuscleMap2DFallback';
+import { useHologramPalette } from './sectionTheme';
 
 const LazyMuscleHologram = lazy(() =>
   import('./MuscleHologram3D').then((m) => ({ default: m.MuscleHologram3D }))
@@ -46,9 +47,24 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   recoveryCountdown = '36:15:00',
   onClearFocus,
 }) => {
+  // Legend dots and rings take the 3D model's own highlight colours
+  const palette = useHologramPalette();
   const [selectedRingMuscle, setSelectedRingMuscle] = useState<MuscleGroup | null>(null);
   /** The exact anatomical muscle last tapped on the 3D model (may belong to no tracked group) */
   const [tappedMuscle, setTappedMuscle] = useState<MuscleStructureInfo | null>(null);
+  /** Bumped whenever the selection moves without a tap on the model, so the model drops its tapped muscle */
+  const [pickResetKey, setPickResetKey] = useState(0);
+
+  // A newly focused exercise (or session) replaces whatever was being isolated; without this the
+  // old ring stays selected and "Show Muscles" appears to do nothing.
+  const sourceKey = `${focusTitle ?? ''}|${primaryMuscles.join(',')}|${secondaryMuscles.join(',')}`;
+  const [seenSourceKey, setSeenSourceKey] = useState(sourceKey);
+  if (seenSourceKey !== sourceKey) {
+    setSeenSourceKey(sourceKey);
+    setSelectedRingMuscle(null);
+    setTappedMuscle(null);
+    setPickResetKey((n) => n + 1);
+  }
 
   const activePrimary = useMemo(
     () => (selectedRingMuscle ? [selectedRingMuscle] : primaryMuscles),
@@ -72,11 +88,13 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
 
   const handleRingClick = (m: MuscleGroup) => {
     setTappedMuscle(null);
+    setPickResetKey((n) => n + 1);
     setSelectedRingMuscle((prev) => (prev === m ? null : m));
   };
 
   const showFullBody = () => {
     setTappedMuscle(null);
+    setPickResetKey((n) => n + 1);
     setSelectedRingMuscle(null);
     onClearFocus?.();
   };
@@ -84,8 +102,10 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   /** Tap on the 3D model: isolate that muscle's group and zoom to it; empty space steps back out. */
   const handleModelTap = (info: MuscleStructureInfo | null) => {
     if (!info) {
+      // One step back per tap: first out of the tapped / isolated muscle, then out of the exercise.
+      // A tapped muscle outside every training group selects no ring, so check for it as well.
       setTappedMuscle(null);
-      if (selectedRingMuscle) setSelectedRingMuscle(null);
+      if (selectedRingMuscle || tappedMuscle) setSelectedRingMuscle(null);
       else onClearFocus?.();
       return;
     }
@@ -136,11 +156,11 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
       <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.45rem' }}>
         <div className="row-wrap" style={{ gap: '0.6rem', fontSize: '0.73rem', color: 'var(--hud-muted)' }}>
           <span className="row" style={{ gap: '0.3rem' }}>
-            <span className="legend-dot" style={{ background: 'var(--hud-accent)', boxShadow: '0 0 8px var(--hud-accent)' }} />
+            <span className="legend-dot" style={{ background: palette.primary, boxShadow: `0 0 8px ${palette.primary}` }} />
             Primary Focus
           </span>
           <span className="row" style={{ gap: '0.3rem' }}>
-            <span className="legend-dot" style={{ background: 'var(--hud-accent-2)', boxShadow: '0 0 8px var(--hud-accent-2)' }} />
+            <span className="legend-dot" style={{ background: palette.secondary, boxShadow: `0 0 8px ${palette.secondary}` }} />
             Secondary Synergist
           </span>
         </div>
@@ -182,6 +202,7 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             heightPx={370}
             onZoomOut={showFullBody}
             onSelectStructure={handleModelTap}
+            pickResetKey={pickResetKey}
           />
         </Suspense>
       </ErrorBoundary>
@@ -244,11 +265,11 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
           const circ = 2 * Math.PI * radius;
           const isActive = primarySet.has(key) || secondarySet.has(key);
           const strokeCol = primarySet.has(key)
-            ? 'var(--hud-accent)'
+            ? palette.primary
             : secondarySet.has(key)
-              ? 'var(--hud-accent-2)'
+              ? palette.secondary
               : pct >= 70
-                ? 'var(--hud-accent)'
+                ? palette.primary
                 : 'var(--hud-faint)';
 
           return (

@@ -31,6 +31,8 @@ interface MuscleHologram3DProps {
   /** Training groups to light up. In body-composition mode these only feed the 2D Lite fallback. */
   primaryMuscles?: MuscleGroup[];
   secondaryMuscles?: MuscleGroup[];
+  /** Body-composition mode: colour of `primaryMuscles` on the 2D Lite fallback; defaults to the theme's primary highlight */
+  fallbackColor?: string;
   /** Training group the camera should frame; null shows the full body */
   focusArea?: MuscleGroup | null;
   /**
@@ -54,6 +56,12 @@ interface MuscleHologram3DProps {
   /** Fired with the tapped muscle, or null when empty space is tapped */
   onSelectStructure?: (info: MuscleStructureInfo | null) => void;
   onZoomOut?: () => void;
+  /**
+   * Change this whenever the parent moves the selection by a route other than a tap on the model
+   * (a ring, a list, a newly focused exercise). The model then lets go of the muscle the user last
+   * tapped; otherwise a tapped muscle outside every training group would keep the camera on itself.
+   */
+  pickResetKey?: string | number;
 }
 
 function clinicalLabel(pick: MusclePick): string {
@@ -74,6 +82,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
   sex = 'MALE',
   primaryMuscles = [],
   secondaryMuscles = [],
+  fallbackColor,
   focusArea = null,
   segmentTints = null,
   fatLayer = null,
@@ -85,6 +94,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
   interactive = true,
   onSelectStructure,
   onZoomOut,
+  pickResetKey,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MuscleHologramEngine | null>(null);
@@ -104,17 +114,29 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
 
   // In body-composition mode the parent frames whole segments / fat depots instead of training groups
   const zoneMode = segmentTints !== null || fatLayer !== null;
+  // The fat view selects fat depots, never single muscles, so a tap there is not kept as "inspected"
+  const fatView = fatLayer !== null;
+  const fatViewRef = useRef(fatView);
+  fatViewRef.current = fatView;
 
   // A tapped muscle stays "inspected" only while the parent keeps its group (or segment) in focus
   useEffect(() => {
     setInspected((prev) => {
       if (!prev) return prev;
+      if (fatView) return null;
       if (zoneMode) return prev.segment === focusZone ? prev : null;
       return prev.group !== null && prev.group !== focusArea ? null : prev;
     });
-  }, [focusArea, focusZone, zoneMode]);
+  }, [focusArea, focusZone, zoneMode, fatView]);
+
+  // The parent moved the selection itself: let go of the tapped muscle so the camera follows the parent
+  useEffect(() => {
+    setInspected(null);
+  }, [pickResetKey]);
 
   const show2D = renderMode === '2D' || failed;
+  // Changes exactly when the engine below is rebuilt, so every effect that feeds it runs again
+  const engineKey = `${show2D}|${heightPx}|${interactive}`;
 
   useEffect(() => {
     if (show2D) return;
@@ -134,7 +156,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
           setFailed(true);
         },
         onPick: (pick) => {
-          setInspected(pick);
+          setInspected(fatViewRef.current ? null : pick);
           onSelectRef.current?.(
             pick
               ? { clinicalName: clinicalLabel(pick), side: pick.side, muscleGroup: pick.group, segment: pick.segment }
@@ -158,7 +180,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
 
   useEffect(() => {
     engineRef.current?.setPalette(palette);
-  }, [palette, show2D]);
+  }, [palette, engineKey]);
 
   const primaryKey = primaryMuscles.join(',');
   const secondaryKey = secondaryMuscles.join(',');
@@ -169,26 +191,26 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
   useEffect(() => {
     engineRef.current?.setHighlights(primaryMuscles, secondaryMuscles);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [primaryKey, secondaryKey, ready, show2D]);
+  }, [primaryKey, secondaryKey, ready, engineKey]);
 
   useEffect(() => {
     engineRef.current?.setSegmentTints(segmentTints);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tintKey, ready, show2D]);
+  }, [tintKey, ready, engineKey]);
 
   useEffect(() => {
     engineRef.current?.setFatLayer(fatLayer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fatKey, ready, show2D]);
+  }, [fatKey, ready, engineKey]);
 
   // Body-composition screens can switch to the fat view at any time: get it ready in idle time
   useEffect(() => {
     if (zoneMode) engineRef.current?.prepareFatLayer();
-  }, [zoneMode, ready, show2D]);
+  }, [zoneMode, ready, engineKey]);
 
   useEffect(() => {
     engineRef.current?.setInspected(inspected ? { name: inspected.name, side: inspected.side } : null);
-  }, [inspected, ready, show2D]);
+  }, [inspected, ready, engineKey]);
 
   const focus = useMemo<HologramFocus>(() => {
     if (zoneMode) return focusZone ? { kind: 'zone', zone: focusZone } : null;
@@ -207,13 +229,15 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
 
   useEffect(() => {
     engineRef.current?.setFocus(focus);
-  }, [focus, ready, show2D]);
+  }, [focus, ready, engineKey]);
 
   useEffect(() => {
     engineRef.current?.setFemale(activeSex === 'FEMALE');
-  }, [activeSex, ready, show2D]);
+  }, [activeSex, ready, engineKey]);
 
   const isZoomed = focus !== null;
+  // Without a parent handler the button could only undo a tap; when there is none it would do nothing
+  const canZoomOut = isZoomed && (onZoomOut !== undefined || inspected !== null);
   const focusLabel = inspected
     ? clinicalLabel(inspected)
     : zoneMode && focusZone
@@ -231,7 +255,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
     <div style={{ position: 'relative', width: '100%' }}>
       <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.45rem' }}>
         <div className="row-wrap" style={{ gap: '0.3rem' }}>
-          {isZoomed ? (
+          {canZoomOut ? (
             <button type="button" className="cyber-toggle-btn active" onClick={zoomOut}>
               <Maximize2 size={11} aria-hidden="true" /> Zoom Out · Full Body
             </button>
@@ -275,6 +299,7 @@ export const MuscleHologram3D: React.FC<MuscleHologram3DProps> = ({
           sex={activeSex}
           primaryMuscles={primaryMuscles}
           secondaryMuscles={secondaryMuscles}
+          primaryColor={fallbackColor}
           onSelectMuscle={
             // The flat map has no left / right or arm / leg segments to report
             zoneMode

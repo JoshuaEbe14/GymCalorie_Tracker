@@ -1187,6 +1187,8 @@ export class MuscleHologramEngine {
   private orbit: OrbitState = { azimuth: 0.24, elevation: 0.04, radius: 4.2, target: new THREE.Vector3(0, 0.86, 0) };
   private orbitGoal: OrbitState = { azimuth: 0.24, elevation: 0.04, radius: 4.2, target: new THREE.Vector3(0, 0.86, 0) };
   private userYaw = 0;
+  /** Viewing angle a single tapped muscle is framed from: wherever the camera was when it was tapped */
+  private partAzimuth = 0.24;
   private orbitSnapPending = true;
 
   private width = 1;
@@ -1230,6 +1232,7 @@ export class MuscleHologramEngine {
     } else {
       canvas.style.pointerEvents = 'none';
     }
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
     container.innerHTML = '';
     container.appendChild(canvas);
 
@@ -1348,6 +1351,9 @@ export class MuscleHologramEngine {
   setFocus(focus: HologramFocus): void {
     // Keep the user on the side of the body they are looking at when a zone is framed
     this.zoneFromBehind = Math.cos(this.orbitGoal.azimuth) < 0;
+    // A single muscle is framed from where the user is looking. Fix that angle now: reading it
+    // back from the camera goal on every update would cancel out any later drag.
+    if (focus?.kind === 'part') this.partAzimuth = this.orbitGoal.azimuth;
     this.focus = focus;
     this.userYaw = 0;
     this.updateOrbitGoal();
@@ -1355,6 +1361,8 @@ export class MuscleHologramEngine {
 
   setFemale(female: boolean): void {
     this.femaleGoal = female ? 1 : 0;
+    // The proportions change, so the point the camera frames moves with them
+    this.updateOrbitGoal();
     this.dirty = true;
   }
 
@@ -1369,6 +1377,7 @@ export class MuscleHologramEngine {
     canvas.removeEventListener('pointermove', this.onPointerMove);
     canvas.removeEventListener('pointerup', this.onPointerUp);
     canvas.removeEventListener('pointercancel', this.onPointerCancel);
+    canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     for (const d of this.disposables) d.dispose();
     this.glowTargetA?.dispose();
     this.glowTargetB?.dispose();
@@ -1752,7 +1761,7 @@ export class MuscleHologramEngine {
         box.min.x = minX;
       }
       // Keep looking from where the user tapped it
-      return { box, azimuth: this.orbitGoal.azimuth - this.userYaw };
+      return { box, azimuth: this.partAzimuth };
     }
 
     if (focus.kind === 'zone') {
@@ -1968,6 +1977,15 @@ export class MuscleHologramEngine {
     renderer.render(this.compositeScene, this.quadCamera);
   }
 
+  /**
+   * The browser can take the WebGL context away (app sent to the background, GPU reset) and hand
+   * it back later. Nothing else marks the frame stale then, so ask for a redraw or the stage
+   * stays blank until the next tap.
+   */
+  private onContextRestored = (): void => {
+    this.dirty = true;
+  };
+
   // -- interaction -----------------------------------------------------------------------------
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -1978,6 +1996,13 @@ export class MuscleHologramEngine {
   private onPointerMove = (e: PointerEvent): void => {
     const p = this.pointer;
     if (!p || p.id !== e.pointerId) return;
+    // A mouse button released outside the canvas sends no pointerup here. Without this the press
+    // would still count when the mouse comes back, and the model would spin with no button held.
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      this.pointer = null;
+      this.renderer.domElement.style.cursor = 'grab';
+      return;
+    }
     const dx = e.clientX - p.startX;
     const dy = e.clientY - p.startY;
     if (!p.dragging && Math.abs(dx) > 7 && Math.abs(dx) > Math.abs(dy)) {
@@ -2001,6 +2026,8 @@ export class MuscleHologramEngine {
     if (p.dragging) return;
     const moved = Math.hypot(e.clientX - p.startX, e.clientY - p.startY);
     if (moved > 8 || e.timeStamp - p.startMs > 700) return;
+    // Still loading: there is nothing to hit yet, and reporting "empty space" would clear the selection
+    if (!this.asset) return;
     const result = this.pickForgiving(e.clientX, e.clientY);
     if (result === 'BLOCKED') return;
     this.options.onPick?.(result);

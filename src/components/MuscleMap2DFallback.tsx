@@ -6,6 +6,8 @@ interface MuscleMap2DFallbackProps {
   sex: Sex;
   primaryMuscles: MuscleGroup[];
   secondaryMuscles: MuscleGroup[];
+  /** Colour of `primaryMuscles`; defaults to the theme's primary highlight */
+  primaryColor?: string;
   onSelectMuscle?: (muscle: MuscleGroup) => void;
 }
 
@@ -17,6 +19,7 @@ export const MuscleMap2DFallback: React.FC<MuscleMap2DFallbackProps> = ({
   sex,
   primaryMuscles,
   secondaryMuscles,
+  primaryColor,
   onSelectMuscle,
 }) => {
   const isFemale = sex === 'FEMALE';
@@ -25,7 +28,7 @@ export const MuscleMap2DFallback: React.FC<MuscleMap2DFallbackProps> = ({
   const sSet = new Set(secondaryMuscles.filter((m) => !pSet.has(m)));
 
   const fillFor = (m: MuscleGroup) => {
-    if (pSet.has(m)) return palette.primary;
+    if (pSet.has(m)) return primaryColor ?? palette.primary;
     if (sSet.has(m)) return palette.secondary;
     return palette.muscle;
   };

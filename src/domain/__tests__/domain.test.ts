@@ -19,6 +19,7 @@ import {
   analyzeMuscleDistribution,
   bodyCompSourceLabel,
   classifyLeanStatus,
+  latestBodyCompReport,
 } from '../bodyComposition';
 import { MUSCLE_GROUP_ANATOMY, muscleGroupLabel } from '../muscleAnatomy';
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
@@ -795,8 +796,11 @@ describe('Segmental muscle distribution (Diary body-composition map)', () => {
     expect(map.basis).toBe('SCAN_ESTIMATED');
     expect(map.sourceLabel).toBe('DEXA Scan');
     const byId = Object.fromEntries(map.regions.map((r) => [r.id, r]));
-    // Only a % was reported: the kilograms are derived from it
+    // Only a % was reported: the kilograms are derived from it, and marked as approximate
     expect(byId.RIGHT_ARM.measured).toBe(true);
+    expect(byId.RIGHT_ARM.leanKgMeasured).toBe(false);
+    expect(byId.LEFT_ARM.leanKgMeasured).toBe(true);
+    expect(byId.TRUNK.leanKgMeasured).toBe(false);
     expect(byId.RIGHT_ARM.pctOfIdeal).toBe(104);
     expect(byId.RIGHT_ARM.leanKg).toBeGreaterThan(2.5);
     // Only kilograms were reported: the % is derived from them
@@ -811,6 +815,100 @@ describe('Segmental muscle distribution (Diary body-composition map)', () => {
     expect(noSegments.basis).toBe('SCAN_ESTIMATED');
     expect(noSegments.strongestId).toBeNull();
     expect(noSegments.insight).toContain('Estimated');
+  });
+
+  it('compares only segments the scan measured, never a measurement against an estimate', () => {
+    const scan = { ...createSampleInBody770Report(), id: 'arms-only', segmental: { rightArmPct: 115, leftArmPct: 0 } };
+    const oneArm = analyzeMuscleDistribution({ ...base, latestReport: scan });
+    const left = oneArm.regions.find((r) => r.id === 'LEFT_ARM')!;
+    expect(left.measured).toBe(false);
+    // The left arm is an estimate, so there is no left-right gap to report
+    expect(oneArm.armGapPts).toBe(0);
+    expect(oneArm.legGapPts).toBe(0);
+    expect(oneArm.upperLowerGapPts).toBe(0);
+    expect(oneArm.insight).not.toContain('Arms differ');
+    expect(oneArm.insight).not.toContain('upper body');
+    expect(oneArm.insight).toContain('did not report the left arm, trunk, right leg and left leg');
+
+    // Both arms measured, legs and trunk not: the arm gap is real, upper-vs-lower is not
+    const bothArms = analyzeMuscleDistribution({
+      ...base,
+      latestReport: { ...scan, segmental: { rightArmPct: 96, leftArmPct: 104 } },
+    });
+    expect(bothArms.armGapPts).toBe(8);
+    expect(bothArms.upperLowerGapPts).toBe(0);
+    expect(bothArms.insight).toContain('Arms differ by 8 points — start single-arm work with the right side');
+    expect(bothArms.insight).not.toContain('upper body');
+    expect(bothArms.insight).not.toContain('Upper and lower');
+    expect(bothArms.strongestId).toBe('LEFT_ARM');
+
+    // One segment missing: named on its own
+    const noTrunk = analyzeMuscleDistribution({
+      ...base,
+      latestReport: { ...scan, segmental: { rightArmPct: 100, leftArmPct: 100, rightLegPct: 100, leftLegPct: 100 } },
+    });
+    expect(noTrunk.insight).toContain('did not report the trunk, so that is an estimate and is left out');
+    expect(noTrunk.insight.trim().length).toBeGreaterThan(0);
+  });
+
+  it('rates the rounded figure it shows and ranks segments 0.1 points apart', () => {
+    const scan = { ...createSampleInBody770Report(), id: 'edges' };
+    const edge = analyzeMuscleDistribution({
+      ...base,
+      latestReport: {
+        ...scan,
+        segmental: { rightArmPct: 84.96, leftArmPct: 115.04, trunkPct: 89.96, rightLegPct: 110.04, leftLegPct: 100 },
+      },
+    });
+    const byId = Object.fromEntries(edge.regions.map((r) => [r.id, r]));
+    // 89.96 is shown as "90% of ideal", which is inside the 90-110 band
+    expect(byId.TRUNK.pctOfIdeal).toBe(90);
+    expect(byId.TRUNK.status).toBe('IN_RANGE');
+    expect(byId.RIGHT_ARM.pctOfIdeal).toBe(85);
+    expect(byId.RIGHT_ARM.status).toBe('IN_RANGE');
+    expect(byId.LEFT_ARM.status).toBe('IN_RANGE');
+    expect(byId.RIGHT_LEG.status).toBe('IN_RANGE');
+
+    // 108.6 - 108.5 is 0.0999… in floating point; it is still a real 0.1-point difference
+    const close = analyzeMuscleDistribution({
+      ...base,
+      latestReport: {
+        ...scan,
+        segmental: { rightArmPct: 108.5, leftArmPct: 108.6, trunkPct: 108.5, rightLegPct: 108.5, leftLegPct: 108.5 },
+      },
+    });
+    expect(close.strongestId).toBe('LEFT_ARM');
+    expect(close.insight).toContain('Most developed: Left Arm');
+
+    // All equal: nothing to rank
+    const flat = analyzeMuscleDistribution({
+      ...base,
+      latestReport: {
+        ...scan,
+        segmental: { rightArmPct: 100, leftArmPct: 100, trunkPct: 100, rightLegPct: 100, leftLegPct: 100 },
+      },
+    });
+    expect(flat.strongestId).toBeNull();
+    expect(flat.insight).toBe('Upper and lower body are within 0 points of each other.');
+  });
+
+  it('falls back to the profile body-fat % when a scan reports none', () => {
+    const scan = { ...createSampleInBody770Report(), id: 'no-bf', bodyFatPct: 0, bodyFatMassKg: undefined, weightKg: 80 };
+    const map = analyzeMuscleDistribution({ ...base, latestReport: scan });
+    // 80 kg at the profile's 21 %, not at a 3 % floor
+    expect(map.leanBodyMassKg).toBe(63.2);
+  });
+
+  it('picks the latest scan by date, not by the order scans were entered', () => {
+    expect(latestBodyCompReport([])).toBeUndefined();
+    const newer = { id: 'newer', date: '2026-12-20' };
+    const older = { id: 'older', date: '2026-08-13' };
+    // The older scan was entered after the newer one
+    expect(latestBodyCompReport([newer, older])?.id).toBe('newer');
+    expect(latestBodyCompReport([older, newer])?.id).toBe('newer');
+    // Same day: the one entered last wins
+    const again = { id: 'again', date: '2026-12-20' };
+    expect(latestBodyCompReport([newer, older, again])?.id).toBe('again');
   });
 
   it('names scan devices without assuming a model and keeps segments in step with the 3D model', () => {

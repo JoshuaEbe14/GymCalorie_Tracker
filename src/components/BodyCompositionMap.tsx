@@ -208,6 +208,17 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
         ? BODY_SEGMENT_ANATOMY[segmentId].trainedBy
         : []
       : FAT_FALLBACK_MUSCLES[fatRegionId ?? 'TRUNK_SUBQ'];
+  // The flat map lights those muscles in the colour the 3D model gives that area (the segment's
+  // status, or the fat depot), not in the theme's plain muscle colour
+  const fallbackFatRegion = fat.regions.find((r) => r.id === (fatRegionId ?? 'TRUNK_SUBQ'));
+  const fallbackColor =
+    view === 'MUSCLE'
+      ? segment
+        ? leanStatusColor(segment.status, palette)
+        : undefined
+      : fallbackFatRegion
+        ? fatRegionColor(fallbackFatRegion, palette)
+        : '#fbbf24';
 
   // -- selected segment details --------------------------------------------------------------------
 
@@ -302,7 +313,9 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
       </div>
 
       <ErrorBoundary
-        fallback={<MuscleMap2DFallback sex={sex} primaryMuscles={fallbackMuscles} secondaryMuscles={[]} />}
+        fallback={
+          <MuscleMap2DFallback sex={sex} primaryMuscles={fallbackMuscles} secondaryMuscles={[]} primaryColor={fallbackColor} />
+        }
       >
         <Suspense
           fallback={
@@ -317,6 +330,7 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
           <LazyMuscleHologram
             sex={sex}
             primaryMuscles={fallbackMuscles}
+            fallbackColor={fallbackColor}
             segmentTints={segmentTints}
             fatLayer={fatLayer}
             focusZone={isFat ? fatRegionId : segmentId}
@@ -433,7 +447,7 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
                   </span>
                   <span className="segment-card-value tabular">
                     <span>
-                      {region.measured ? '' : '≈ '}
+                      {region.leanKgMeasured ? '' : '≈ '}
                       {formatKg(region.leanKg)} kg
                     </span>
                     <small>{region.pctOfIdeal}% of ideal</small>
@@ -452,7 +466,7 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
               </div>
               <div className="muscle-detail-note tabular">
                 <strong style={{ color: 'var(--hud-text)' }}>
-                  {segment.measured ? '' : '≈ '}
+                  {segment.leanKgMeasured ? '' : '≈ '}
                   {formatKg(segment.leanKg)} kg
                 </strong>{' '}
                 lean mass · {segment.pctOfIdeal}% of the ideal for your height · {segment.shareOfLeanPct}% of the lean
@@ -473,7 +487,8 @@ export const BodyCompositionMap: React.FC<BodyCompositionMapProps> = ({
               <div className="muscle-detail-note">{segment.description}</div>
               {mirror && (
                 <div className="muscle-detail-note tabular">
-                  <strong style={{ color: 'var(--hud-text)' }}>{mirror.label}:</strong> {formatKg(mirror.leanKg)} kg (
+                  <strong style={{ color: 'var(--hud-text)' }}>{mirror.label}:</strong> {mirror.leanKgMeasured ? '' : '≈ '}
+                  {formatKg(mirror.leanKg)} kg (
                   {mirror.pctOfIdeal}%).{' '}
                   {Math.abs(mirrorGap) < 5
                     ? `The two sides are balanced (${Math.abs(mirrorGap)} points apart).`

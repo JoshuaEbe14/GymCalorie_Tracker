@@ -569,7 +569,7 @@ body {
 
 .hevy-check-btn.done {
   background: var(--brand-btn-bg);
-  border-color: var(--brand-btn-border);
+  border-color: var(--brand-btn-bg);
   color: var(--brand-text);
   box-shadow: 0 0 12px var(--brand-glow);
 }
@@ -652,7 +652,7 @@ body {
 .btn-primary {
   background: var(--brand-btn-bg);
   color: var(--brand-text);
-  border-color: var(--brand-btn-border);
+  border-color: transparent;
   font-weight: 700;
   box-shadow: 0 2px 12px color-mix(in srgb, var(--brand-btn-bg) 25%, transparent);
 }

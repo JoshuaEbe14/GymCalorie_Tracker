@@ -126,6 +126,11 @@ export interface SegmentLeanRegion {
   rangeHighPct: number;
   /** True when the scan reported this segment; false when it was estimated from body size */
   measured: boolean;
+  /**
+   * True when the kilograms came straight from the scan. A scan that gave only a "% of ideal"
+   * still counts as measured, but its kilograms are worked out from that % and are approximate.
+   */
+  leanKgMeasured: boolean;
   description: string;
 }
 
@@ -149,13 +154,29 @@ export interface MuscleDistributionAnalysis {
   /** Highest and lowest segment by % of ideal; null when the segments are estimates (all equal) */
   strongestId: BodySegmentId | null;
   weakestId: BodySegmentId | null;
-  /** Left arm minus right arm, in percentage points of ideal */
+  /** Left arm minus right arm, in percentage points of ideal; 0 unless the scan measured both arms */
   armGapPts: number;
-  /** Left leg minus right leg, in percentage points of ideal */
+  /** Left leg minus right leg, in percentage points of ideal; 0 unless the scan measured both legs */
   legGapPts: number;
-  /** Upper body (arms and trunk) minus legs, in percentage points of ideal */
+  /**
+   * Upper body (arms and trunk) minus legs, in percentage points of ideal; 0 unless the scan
+   * measured all five segments
+   */
   upperLowerGapPts: number;
   insight: string;
+}
+
+/**
+ * The most recent report by scan date. Reports are stored in the order they were added, which is
+ * not always date order (an older scan can be entered later), so "the last one" is not "the
+ * latest". When two share a date, the one added last wins.
+ */
+export function latestBodyCompReport<T extends Pick<BodyCompReport, 'date'>>(reports: readonly T[]): T | undefined {
+  let latest: T | undefined;
+  for (const report of reports) {
+    if (!latest || report.date.localeCompare(latest.date) >= 0) latest = report;
+  }
+  return latest;
 }
 
 /** Name of the device behind a body-composition report, for source pills and captions. */
@@ -215,7 +236,7 @@ export function analyzeMuscleDistribution(params: {
   const { latestReport, fallbackWeightKg, fallbackBfPct, sex, heightCm, todayIso } = params;
 
   const weightKg = positive(latestReport?.weightKg) ?? Math.max(30, fallbackWeightKg);
-  const bodyFatPct = Math.min(65, Math.max(3, latestReport?.bodyFatPct ?? fallbackBfPct));
+  const bodyFatPct = Math.min(65, Math.max(3, positive(latestReport?.bodyFatPct) ?? fallbackBfPct));
   const fatMassKg = positive(latestReport?.bodyFatMassKg) ?? (weightKg * bodyFatPct) / 100;
   const leanBodyMassKg = Math.max(15, weightKg - fatMassKg);
 
@@ -233,22 +254,25 @@ export function analyzeMuscleDistribution(params: {
     const measured = scanKg !== undefined || scanPct !== undefined;
     const leanKg = scanKg ?? (scanPct !== undefined ? (scanPct / 100) * idealKg : leanBodyMassKg * shares[region]);
     const pctOfIdeal = scanPct ?? (leanKg / idealKg) * 100;
-    return { id, region, leanKg, pctOfIdeal, measured };
+    return { id, region, leanKg, pctOfIdeal, measured, leanKgMeasured: scanKg !== undefined };
   });
 
   const totalSegmentKg = raw.reduce((sum, r) => sum + r.leanKg, 0);
   const regions: SegmentLeanRegion[] = raw.map((r) => {
-    const status: LeanStatus = r.measured ? classifyLeanStatus(r.pctOfIdeal, r.region) : 'ESTIMATED';
+    // Rate the rounded figure the user sees, so "90% of ideal" never reads as below a 90% band
+    const pctOfIdeal = round(r.pctOfIdeal, 1);
+    const status: LeanStatus = r.measured ? classifyLeanStatus(pctOfIdeal, r.region) : 'ESTIMATED';
     return {
       id: r.id,
       label: BODY_SEGMENT_ANATOMY[r.id].label,
       leanKg: round(r.leanKg, 2),
-      pctOfIdeal: round(r.pctOfIdeal, 1),
+      pctOfIdeal,
       shareOfLeanPct: round((r.leanKg / Math.max(0.1, totalSegmentKg)) * 100, 1),
       status,
       rangeLowPct: LEAN_RANGE_PCT[r.region].low,
       rangeHighPct: LEAN_RANGE_PCT[r.region].high,
       measured: r.measured,
+      leanKgMeasured: r.leanKgMeasured,
       description: describeSegment(status, r.region),
     };
   });
@@ -260,19 +284,25 @@ export function analyzeMuscleDistribution(params: {
       ? 'SCAN_SEGMENTAL'
       : 'SCAN_ESTIMATED';
 
-  const pct = (id: BodySegmentId) => regions.find((r) => r.id === id)!.pctOfIdeal;
-  const armGapPts = round(pct('LEFT_ARM') - pct('RIGHT_ARM'), 1);
-  const legGapPts = round(pct('LEFT_LEG') - pct('RIGHT_LEG'), 1);
-  const upperLowerGapPts = round(
-    (pct('LEFT_ARM') + pct('RIGHT_ARM') + pct('TRUNK')) / 3 - (pct('LEFT_LEG') + pct('RIGHT_LEG')) / 2,
-    1
-  );
+  // A gap only means something between two measurements: an estimated segment sits at the
+  // whole-body average, so comparing it with a measured one would report a difference nobody measured.
+  const byId = (id: BodySegmentId) => regions.find((r) => r.id === id)!;
+  const pct = (id: BodySegmentId) => byId(id).pctOfIdeal;
+  const bothMeasured = (a: BodySegmentId, b: BodySegmentId) => byId(a).measured && byId(b).measured;
+  const armsCompared = bothMeasured('LEFT_ARM', 'RIGHT_ARM');
+  const legsCompared = bothMeasured('LEFT_LEG', 'RIGHT_LEG');
+  const upperLowerCompared = measuredCount === regions.length;
+  const armGapPts = armsCompared ? round(pct('LEFT_ARM') - pct('RIGHT_ARM'), 1) : 0;
+  const legGapPts = legsCompared ? round(pct('LEFT_LEG') - pct('RIGHT_LEG'), 1) : 0;
+  const upperLowerGapPts = upperLowerCompared
+    ? round((pct('LEFT_ARM') + pct('RIGHT_ARM') + pct('TRUNK')) / 3 - (pct('LEFT_LEG') + pct('RIGHT_LEG')) / 2, 1)
+    : 0;
 
   // Ranking segments only means something when the scan actually measured them
   const ranked = measuredCount >= 2 ? [...regions].filter((r) => r.measured).sort((a, b) => b.pctOfIdeal - a.pctOfIdeal) : [];
   const strongest = ranked[0];
   const weakest = ranked[ranked.length - 1];
-  const hasSpread = strongest !== undefined && weakest !== undefined && strongest.pctOfIdeal - weakest.pctOfIdeal >= 0.1;
+  const hasSpread = strongest !== undefined && weakest !== undefined && strongest.pctOfIdeal - weakest.pctOfIdeal > 0.05;
 
   const skeletalMuscleMeasured = positive(latestReport?.skeletalMuscleKg) !== undefined;
   const skeletalMuscleKg = round(
@@ -293,7 +323,9 @@ export function analyzeMuscleDistribution(params: {
         `Most developed: ${strongest.label} (${strongest.pctOfIdeal}% of ideal). Least: ${weakest.label} (${weakest.pctOfIdeal}%).`
       );
     }
-    if (upperLowerGapPts >= LEAN_IMBALANCE_PTS) {
+    if (!upperLowerCompared) {
+      // Arms-and-trunk against legs needs all five segments; nothing to say with some missing
+    } else if (upperLowerGapPts >= LEAN_IMBALANCE_PTS) {
       parts.push(
         `Your upper body leads your legs by ${upperLowerGapPts} points — extra quad, hamstring and glute volume would even it out.`
       );
@@ -312,6 +344,13 @@ export function analyzeMuscleDistribution(params: {
     if (Math.abs(legGapPts) >= LEAN_IMBALANCE_PTS) {
       parts.push(
         `Legs differ by ${Math.abs(legGapPts)} points — start single-leg work with the ${legGapPts > 0 ? 'right' : 'left'} side.`
+      );
+    }
+    if (measuredCount < regions.length) {
+      const estimated = regions.filter((r) => !r.measured).map((r) => r.label.toLowerCase());
+      const list = estimated.length > 1 ? `${estimated.slice(0, -1).join(', ')} and ${estimated[estimated.length - 1]}` : estimated[0];
+      parts.push(
+        `The scan did not report the ${list}, so ${estimated.length > 1 ? 'those are estimates' : 'that is an estimate'} and ${estimated.length > 1 ? 'are' : 'is'} left out of these comparisons.`
       );
     }
     insight = parts.join(' ');

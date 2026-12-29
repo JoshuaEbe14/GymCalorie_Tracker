@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { MealPhotoEstimatorAdapter, VerifiedFoodAdapter } from '../adapters/foodDataAdapter';
 import { NativeBridge } from '../adapters/nativeBridge';
-import { analyzeMuscleDistribution } from '../domain/bodyComposition';
+import { analyzeMuscleDistribution, latestBodyCompReport } from '../domain/bodyComposition';
 import { NutritionPlanner } from '../domain/nutrition';
 import {
   analyzeBodyFatStorage,
@@ -60,7 +60,8 @@ export const NutritionView: React.FC = () => {
   } = useApp();
 
   const qualityBreakdown = categorizeDailyProteinsAndFats(todayLogs);
-  const latestScan = state.bodyCompReports[state.bodyCompReports.length - 1];
+  // Latest by scan date, not by when it was entered: an older scan can be added after a newer one
+  const latestScan = latestBodyCompReport(state.bodyCompReports);
   const fatStorage = analyzeBodyFatStorage({
     latestReport: latestScan,
     fallbackWeightKg: latestWeightKg,

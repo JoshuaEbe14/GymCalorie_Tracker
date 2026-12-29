@@ -18,6 +18,7 @@ import {
 } from '../domain/exerciseDemos';
 import type { EquipmentType, Exercise, InjuryRecord, Sex } from '../domain/types';
 import { ModalDialog } from './ModalDialog';
+import { useHologramPalette } from './sectionTheme';
 
 const LazyMuscleHologram = lazy(() =>
   import('./MuscleHologram3D').then((m) => ({ default: m.MuscleHologram3D }))
@@ -129,6 +130,7 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
   onSwapExercise,
   onClose,
 }) => {
+  const palette = useHologramPalette();
   const [cachedOffline, setCachedOffline] = useState(false);
   const [cachingBusy, setCachingBusy] = useState(false);
 
@@ -354,12 +356,12 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
             </div>
             <div className="row-wrap" style={{ gap: '0.5rem', fontSize: '0.72rem', color: 'var(--hud-text-soft)' }}>
               <span className="row" style={{ gap: '0.28rem' }}>
-                <span className="legend-dot" style={{ background: 'var(--hud-accent)' }} />
+                <span className="legend-dot" style={{ background: palette.primary }} />
                 Primary: {exercise.primaryMuscles.map((m) => m.replace(/_/g, ' ')).join(', ')}
               </span>
               {exercise.secondaryMuscles.length > 0 && (
                 <span className="row" style={{ gap: '0.28rem' }}>
-                  <span className="legend-dot" style={{ background: 'var(--hud-accent-2)' }} />
+                  <span className="legend-dot" style={{ background: palette.secondary }} />
                   Secondary: {exercise.secondaryMuscles.map((m) => m.replace(/_/g, ' ')).join(', ')}
                 </span>
               )}

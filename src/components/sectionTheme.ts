@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 
 /**
  * The app has three colour themes, all dark, picked by tab:
- *   training   (Workout)   dark maroon + black
+ *   training   (Workout)   navy + neon cyan
  *   nutrition  (Diary)     beige cream + black
  *   core       (the rest)  navy + baby blue
  *
@@ -32,7 +32,7 @@ export interface HologramPalette {
   specular: string;
   /** Glowing outline of the skin */
   shell: string;
-  /** Targeted muscles. Must match --hud-accent / --hud-accent-2 in styles/tokens.css */
+  /** Lit muscles: primary movers and the muscles that assist them */
   primary: string;
   secondary: string;
   /** Pale lift on the one muscle that was tapped */
@@ -63,22 +63,23 @@ export const HOLOGRAM_PALETTES: Record<SectionTheme, HologramPalette> = {
     above: '#38bdf8',
   },
   training: {
-    backdrop: '#070304',
-    backdropGlow: '#1b090e',
-    grid: '#611a2b',
-    muscle: '#3c232a',
-    tendon: '#5c3a43',
-    bone: '#301c21',
-    head: '#2e1a20',
-    sheen: '#802b40',
-    specular: '#d18c99',
-    shell: '#d13a57',
-    primary: '#f43f5e',
-    secondary: '#ffc27a',
-    inspect: '#ffe6ea',
-    below: '#f59e0b',
-    inRange: '#f43f5e',
-    above: '#5cb8f2',
+    backdrop: '#030712',
+    backdropGlow: '#0a1630',
+    grid: '#16407a',
+    muscle: '#202a3b',
+    tendon: '#354257',
+    bone: '#1a2231',
+    head: '#16233a',
+    sheen: '#244d85',
+    specular: '#6b94d1',
+    // A deeper blue than the highlight, so lit muscles stand clear of the body outline
+    shell: '#2f74f0',
+    primary: '#22e6ff',
+    secondary: '#a78bfa',
+    inspect: '#e6fbff',
+    below: '#fbbf24',
+    inRange: '#22e6ff',
+    above: '#a78bfa',
   },
   nutrition: {
     backdrop: '#060504',
@@ -91,12 +92,12 @@ export const HOLOGRAM_PALETTES: Record<SectionTheme, HologramPalette> = {
     sheen: '#73664a',
     specular: '#d9cfb8',
     shell: '#c9b990',
-    primary: '#e8dcc0',
+    // Muscle is drawn pinkish red here, whatever the page accent is
+    primary: '#ff5c77',
     secondary: '#d09a57',
-    inspect: '#fffaf0',
-    // Only a segment outside its range gets a hue; "in range" stays the theme's neutral cream
-    below: '#f59e0b',
-    inRange: '#e8dcc0',
+    inspect: '#fff0f2',
+    below: '#fbbf24',
+    inRange: '#ff5c77',
     above: '#5cb8f2',
   },
 };

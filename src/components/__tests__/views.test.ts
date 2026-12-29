@@ -87,7 +87,7 @@ describe('Per-tab colour themes', () => {
     nutrition: ":root[data-section='nutrition']",
   };
 
-  it('gives Workout the maroon theme, Diary the cream theme and every other tab the navy theme', () => {
+  it('gives Workout the navy + neon-cyan theme, Diary the cream theme and every other tab navy + baby blue', () => {
     expect(sectionThemeForTab('training')).toBe('training');
     expect(sectionThemeForTab('nutrition')).toBe('nutrition');
     for (const tab of ['dashboard', 'reports', 'progress', 'coach', 'settings']) {
@@ -95,13 +95,30 @@ describe('Per-tab colour themes', () => {
     }
   });
 
-  it('keeps the 3D model highlight colours in step with the page tokens', () => {
+  it('keeps the 3D stage and the Workout muscle tags in step with the model palette', () => {
     for (const theme of Object.keys(SELECTORS) as SectionTheme[]) {
-      const vars = rule(SELECTORS[theme]);
-      expect(vars['--hud-accent'], `${theme} --hud-accent`).toBe(HOLOGRAM_PALETTES[theme].primary);
-      expect(vars['--hud-accent-2'], `${theme} --hud-accent-2`).toBe(HOLOGRAM_PALETTES[theme].secondary);
-      expect(vars['--hud-stage'], `${theme} --hud-stage`).toBe(HOLOGRAM_PALETTES[theme].backdrop);
+      expect(rule(SELECTORS[theme])['--hud-stage'], `${theme} --hud-stage`).toBe(HOLOGRAM_PALETTES[theme].backdrop);
     }
+    // Workout: the card's accent is the primary highlight, and "+ secondary muscle" tags use the secondary
+    const training = rule(SELECTORS.training);
+    expect(training['--hud-accent']).toBe(HOLOGRAM_PALETTES.training.primary);
+    expect(training['--hud-accent-2']).toBe(HOLOGRAM_PALETTES.training.secondary);
+    expect(training['--accent-dark']).toBe(HOLOGRAM_PALETTES.training.secondary);
+  });
+
+  it('draws muscle neon cyan on Workout and pinkish red on Diary', () => {
+    const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const [wr, wg, wb] = channels(HOLOGRAM_PALETTES.training.primary);
+    expect(wg).toBeGreaterThan(200);
+    expect(wb).toBeGreaterThan(200);
+    expect(wr).toBeLessThan(80);
+    const [dr, dg, db] = channels(HOLOGRAM_PALETTES.nutrition.inRange);
+    expect(dr).toBeGreaterThan(230);
+    expect(dg).toBeLessThan(130);
+    expect(db).toBeGreaterThan(dg);
+    // An estimate, or a segment inside its range, is plain muscle colour; only outliers differ
+    expect(HOLOGRAM_PALETTES.nutrition.primary).toBe(HOLOGRAM_PALETTES.nutrition.inRange);
+    expect(new Set([HOLOGRAM_PALETTES.nutrition.below, HOLOGRAM_PALETTES.nutrition.inRange, HOLOGRAM_PALETTES.nutrition.above]).size).toBe(3);
   });
 
   it('keeps every theme dark: page and card colours are far darker than the text', () => {

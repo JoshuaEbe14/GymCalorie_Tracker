@@ -65,18 +65,18 @@ The app is dark by default and each tab group has its own two-colour theme, with
 
 | Tabs | Theme |
 |------|-------|
-| Workout | Dark maroon + black |
+| Workout | Navy + neon cyan |
 | Diary | Beige cream + black |
 | Today, Trends, Reports, Coach, Settings | Navy + baby blue |
 
 - **Where the colours live:** `src/styles/tokens.css`. `App.tsx` sets `data-section` on `<html>` from the active tab and the matching `:root[data-section=…]` block swaps the tokens, so components only ever use `var(--bg)`, `var(--surface)`, `var(--brand)` and so on. The dark panels around the 3D model use the `--hud-*` tokens.
-- **3D model colours:** WebGL cannot read CSS variables, so the model's palette for each theme is in `src/components/sectionTheme.ts`. A test in `src/components/__tests__/views.test.ts` fails if its highlight colours drift from `--hud-accent` / `--hud-accent-2`, or if a theme's text stops meeting WCAG AA contrast on its dark surfaces.
+- **3D model colours:** WebGL cannot read CSS variables, so the model's palette for each theme is in `src/components/sectionTheme.ts`. Muscle is neon cyan on Workout and pinkish red on Diary. Tests in `src/components/__tests__/views.test.ts` fail if the Workout card's accent and muscle tags drift from the model's colours, or if a theme's text stops meeting WCAG AA contrast on its dark surfaces.
 - **Data colours stay put:** protein, carbs, fat and fibre, plus the success / warning colours, are the same on every tab so a macro never changes colour between screens.
 - **Light mode:** still available from the sun/moon button and Settings → Color Scheme; each theme has a light variant in the same hues.
 
 ## 3D Anatomy Viewer
 
-**Workout · 3D Muscles** renders a clickable anatomical muscle model (`src/components/MuscleHologram3D.tsx` + `muscleHologramEngine.ts`): dark muscle tissue with fibre striations and red/blue surface vessels inside a translucent wire-lattice body shell, with the targeted groups glowing in the tab theme's primary and secondary highlight colours (crimson and peach on the Workout tab).
+**Workout · 3D Muscles** renders a clickable anatomical muscle model (`src/components/MuscleHologram3D.tsx` + `muscleHologramEngine.ts`): dark muscle tissue with fibre striations and red/blue surface vessels inside a translucent wire-lattice body shell, with the targeted groups glowing in the tab theme's primary and secondary highlight colours (neon cyan for the main movers and violet for the muscles that assist, on the Workout tab).
 
 - **Tap to inspect:** Tap any muscle to isolate its training group, see which anatomical muscles make up that group, and glide the camera in to frame it. Tap a different muscle and the camera moves there; tap empty space or `Zoom Out · Full Body` to pull back. Drag sideways to rotate (vertical swipes still scroll the page).
 - **Male / Female:** Female proportions are applied in the vertex shader, so both sexes share one mesh. The view follows `profile.sex`, with an in-viewer `Male / Female` switcher and a `2D Lite` SVG fallback for devices without WebGL.
@@ -85,7 +85,7 @@ The app is dark by default and each tab group has its own two-colour theme, with
 
 **Diary · 3D Body Composition Map** (`src/components/BodyCompositionMap.tsx`) uses the same model to show where the user's muscle and fat sit:
 
-- **Muscle (default):** each arm, the trunk and each leg is lit by its lean mass from the latest InBody / DEXA scan's segmental lean analysis: amber below, cream inside and blue above the typical band (arms 85–115 % of ideal, trunk and legs 90–110 %), brighter the more muscle it carries. Tap a segment on the model or its card to zoom in and see its lean mass, % of ideal, left-right balance and the weekly sets the training plan gives it.
+- **Muscle (default):** each arm, the trunk and each leg is lit by its lean mass from the latest InBody / DEXA scan's segmental lean analysis: pinkish red when inside the typical band, yellow below it and blue above it (arms 85–115 % of ideal, trunk and legs 90–110 %), brighter the more muscle it carries. Tap a segment on the model or its card to zoom in and see its lean mass, % of ideal, left-right balance and the weekly sets the training plan gives it.
 - **No scan, or a scan without segments:** segments are estimated from height, weight, sex and body-fat %, marked `≈ / Estimated`, and not rated against a band (`src/domain/bodyComposition.ts`).
 - **Fat:** subcutaneous depots are drawn as a warm layer on the skin and visceral fat as a glowing mass inside the abdomen, sized from the scan's visceral fat area (`analyzeBodyFatStorage` in `src/domain/nutritionQuality.ts`).
 
