@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Maximize2, Sparkles } from 'lucide-react';
 import type { BodyFatDistributionRegion } from '../domain/nutritionQuality';
 import type { MuscleGroup, Sex } from '../domain/types';
@@ -59,29 +58,30 @@ interface CylindricalCameraTarget {
 }
 
 const FULL_BODY_CAMERA: CylindricalCameraTarget = {
-  azimuth: 0.28,
+  azimuth: 0.24,
   radius: 2.55,
-  camY: 0.14,
+  camY: 0.08,
   target: [0, 0.02, 0],
 };
 
+// Calibrated to MakeHuman normalized coordinates (y from -0.90 feet to +0.90 crown)
 const AREA_CAMERA_TARGETS: Record<Exclude<AnatomyFocusArea, null>, CylindricalCameraTarget> = {
-  CHEST: { azimuth: 0.18, radius: 1.05, camY: 0.44, target: [0, 0.40, 0.04] },
-  BACK: { azimuth: Math.PI - 0.18, radius: 1.15, camY: 0.42, target: [0, 0.36, -0.04] },
-  FRONT_DELTS: { azimuth: 0.35, radius: 1.02, camY: 0.54, target: [0.06, 0.49, 0.02] },
-  SIDE_DELTS: { azimuth: 0.62, radius: 1.04, camY: 0.54, target: [0.08, 0.49, 0.0] },
-  REAR_DELTS: { azimuth: Math.PI - 0.35, radius: 1.06, camY: 0.54, target: [0, 0.49, -0.02] },
-  BICEPS: { azimuth: 0.52, radius: 1.02, camY: 0.34, target: [0.14, 0.31, 0.03] },
-  TRICEPS: { azimuth: Math.PI + 0.45, radius: 1.05, camY: 0.34, target: [0.14, 0.31, -0.03] },
-  ABS: { azimuth: 0.16, radius: 1.06, camY: 0.20, target: [0, 0.18, 0.04] },
-  GLUTES: { azimuth: Math.PI - 0.24, radius: 1.08, camY: 0.02, target: [0, -0.02, -0.04] },
-  QUADS: { azimuth: 0.24, radius: 1.24, camY: -0.22, target: [0, -0.26, 0.03] },
-  HAMSTRINGS: { azimuth: Math.PI - 0.24, radius: 1.24, camY: -0.24, target: [0, -0.28, -0.03] },
-  CALVES: { azimuth: Math.PI - 0.22, radius: 1.12, camY: -0.56, target: [0, -0.60, -0.02] },
-  VISCERAL: { azimuth: 0.22, radius: 1.10, camY: 0.18, target: [0, 0.16, 0.02] },
-  TRUNK_SUBQ: { azimuth: 0.24, radius: 1.18, camY: 0.24, target: [0, 0.22, 0.02] },
-  LOWER_SUBQ: { azimuth: 0.32, radius: 1.32, camY: -0.18, target: [0, -0.20, 0.0] },
-  UPPER_SUBQ: { azimuth: 0.48, radius: 1.16, camY: 0.38, target: [0.06, 0.36, 0.02] },
+  CHEST: { azimuth: 0.16, radius: 1.04, camY: 0.44, target: [0, 0.41, 0.04] },
+  BACK: { azimuth: Math.PI - 0.16, radius: 1.16, camY: 0.42, target: [0, 0.38, -0.04] },
+  FRONT_DELTS: { azimuth: 0.34, radius: 1.02, camY: 0.54, target: [0.06, 0.50, 0.02] },
+  SIDE_DELTS: { azimuth: 0.62, radius: 1.04, camY: 0.54, target: [0.10, 0.50, 0.0] },
+  REAR_DELTS: { azimuth: Math.PI - 0.34, radius: 1.06, camY: 0.54, target: [0, 0.50, -0.02] },
+  BICEPS: { azimuth: 0.46, radius: 1.05, camY: 0.36, target: [0.22, 0.33, 0.04] },
+  TRICEPS: { azimuth: Math.PI + 0.44, radius: 1.06, camY: 0.36, target: [0.22, 0.33, -0.04] },
+  ABS: { azimuth: 0.14, radius: 1.04, camY: 0.21, target: [0, 0.20, 0.04] },
+  GLUTES: { azimuth: Math.PI - 0.22, radius: 1.08, camY: 0.02, target: [0, 0.0, -0.04] },
+  QUADS: { azimuth: 0.22, radius: 1.24, camY: -0.24, target: [0, -0.27, 0.03] },
+  HAMSTRINGS: { azimuth: Math.PI - 0.22, radius: 1.24, camY: -0.26, target: [0, -0.29, -0.03] },
+  CALVES: { azimuth: Math.PI - 0.2, radius: 1.12, camY: -0.58, target: [0, -0.61, -0.02] },
+  VISCERAL: { azimuth: 0.2, radius: 1.08, camY: 0.20, target: [0, 0.18, 0.02] },
+  TRUNK_SUBQ: { azimuth: 0.22, radius: 1.18, camY: 0.26, target: [0, 0.24, 0.02] },
+  LOWER_SUBQ: { azimuth: 0.28, radius: 1.32, camY: -0.20, target: [0, -0.22, 0.0] },
+  UPPER_SUBQ: { azimuth: 0.42, radius: 1.18, camY: 0.40, target: [0.06, 0.38, 0.02] },
 };
 
 function gaussian(val: number, center: number, width: number): number {
@@ -90,111 +90,113 @@ function gaussian(val: number, center: number, width: number): number {
 }
 
 /**
- * Computes soft, feathered anatomical highlight weights (0..1) on the smooth athletic
- * mannequin's rest-pose coordinates (height 0..1.81m, arms along +/-X, front = +Z, back = -Z).
+ * Computes smooth, feathered anatomical muscle highlight weights (0..1) directly on our
+ * seamless sculpted athletic MakeHuman mannequins (y in [-0.90, +0.90], front = +Z, back = -Z,
+ * arms in natural A-pose sloping cleanly down from shoulders).
  */
 function computeVertexMuscleWeight(muscle: MuscleGroup, x: number, y: number, z: number): number {
   const ax = Math.abs(x);
   switch (muscle) {
     case 'CHEST': {
-      if (z < 0.015 || ax > 0.22) return 0;
-      const wY = gaussian(y, 1.34, 0.095);
-      const wX = gaussian(ax, 0.085, 0.085);
-      const wZ = Math.min(1, Math.max(0, (z - 0.02) / 0.06));
+      if (z < 0.005 || ax > 0.22 || y < 0.26 || y > 0.56) return 0;
+      const wY = gaussian(y, 0.42, 0.088);
+      const wX = gaussian(ax, 0.095, 0.095);
+      const wZ = Math.min(1, Math.max(0, (z - 0.01) / 0.065));
       return wY * wX * wZ;
     }
     case 'BACK': {
-      if (z > 0.005 || ax > 0.24) return 0;
-      const wLats = gaussian(y, 1.30, 0.145) * gaussian(ax, 0.08, 0.12);
-      const wTraps = gaussian(y, 1.46, 0.065) * gaussian(ax, 0.05, 0.09);
-      const wZ = Math.min(1, Math.max(0, (-z - 0.01) / 0.055));
-      return Math.min(1, (wLats + wTraps * 0.85) * wZ);
+      if (z > 0.005 || ax > 0.24 || y < 0.16 || y > 0.62) return 0;
+      const wLats = gaussian(y, 0.37, 0.145) * gaussian(ax, 0.10, 0.115);
+      const wTraps = gaussian(y, 0.53, 0.065) * gaussian(ax, 0.055, 0.095);
+      const wZ = Math.min(1, Math.max(0, (-z - 0.005) / 0.065));
+      return Math.min(1, (wLats + wTraps * 0.9) * wZ);
     }
     case 'ABS': {
-      if (z < 0.015 || ax > 0.18) return 0;
-      const wY = gaussian(y, 1.11, 0.115);
-      const wX = gaussian(ax, 0.0, 0.11);
-      const wZ = Math.min(1, Math.max(0, (z - 0.02) / 0.055));
+      if (z < 0.005 || ax > 0.17 || y < 0.04 || y > 0.36) return 0;
+      const wY = gaussian(y, 0.21, 0.115);
+      const wX = gaussian(ax, 0.0, 0.105);
+      const wZ = Math.min(1, Math.max(0, (z - 0.01) / 0.06));
       return wY * wX * wZ;
     }
     case 'FRONT_DELTS': {
-      if (z < 0.005 || ax < 0.14 || ax > 0.34) return 0;
-      return gaussian(y, 1.43, 0.07) * gaussian(ax, 0.22, 0.065) * Math.min(1, (z - 0.005) / 0.05);
+      if (z < -0.005 || ax < 0.16 || ax > 0.34 || y < 0.38 || y > 0.60) return 0;
+      return gaussian(y, 0.49, 0.068) * gaussian(ax, 0.24, 0.065) * Math.min(1, (z + 0.005) / 0.055);
     }
     case 'SIDE_DELTS': {
-      if (ax < 0.16 || ax > 0.35) return 0;
-      return gaussian(y, 1.44, 0.068) * gaussian(ax, 0.24, 0.065) * gaussian(z, 0.0, 0.075);
+      if (ax < 0.18 || ax > 0.36 || y < 0.38 || y > 0.60) return 0;
+      return gaussian(y, 0.50, 0.065) * gaussian(ax, 0.255, 0.06) * gaussian(z, 0.0, 0.075);
     }
     case 'REAR_DELTS': {
-      if (z > -0.005 || ax < 0.14 || ax > 0.34) return 0;
-      return gaussian(y, 1.43, 0.07) * gaussian(ax, 0.22, 0.065) * Math.min(1, (-z - 0.005) / 0.05);
+      if (z > 0.005 || ax < 0.16 || ax > 0.34 || y < 0.38 || y > 0.60) return 0;
+      return gaussian(y, 0.49, 0.068) * gaussian(ax, 0.24, 0.065) * Math.min(1, (-z + 0.005) / 0.055);
     }
     case 'BICEPS': {
-      if (ax < 0.25 || ax > 0.62) return 0;
-      const wArm = gaussian(ax, 0.39, 0.11) * gaussian(y, 1.41, 0.085);
-      const wFront = Math.min(1, Math.max(0, (z + 0.03) / 0.075));
+      // Natural A-pose upper arm + upper forearm front
+      if (ax < 0.21 || ax > 0.48 || y < 0.16 || y > 0.48) return 0;
+      const wArm = gaussian(y, 0.34, 0.095) * gaussian(ax, 0.31, 0.095);
+      const wFront = Math.min(1, Math.max(0, (z + 0.015) / 0.065));
       return wArm * wFront;
     }
     case 'TRICEPS': {
-      if (ax < 0.25 || ax > 0.56) return 0;
-      const wArm = gaussian(ax, 0.38, 0.10) * gaussian(y, 1.39, 0.085);
-      const wBack = Math.min(1, Math.max(0, (-z + 0.02) / 0.07));
+      if (ax < 0.21 || ax > 0.46 || y < 0.18 || y > 0.48) return 0;
+      const wArm = gaussian(y, 0.35, 0.092) * gaussian(ax, 0.30, 0.088);
+      const wBack = Math.min(1, Math.max(0, (-z + 0.01) / 0.065));
       return wArm * wBack;
     }
     case 'GLUTES': {
-      if (z > -0.005 || ax > 0.22) return 0;
-      return gaussian(y, 0.91, 0.105) * gaussian(ax, 0.085, 0.095) * Math.min(1, (-z - 0.005) / 0.06);
+      if (z > 0.0 || ax > 0.22 || y < -0.14 || y > 0.16) return 0;
+      return gaussian(y, 0.01, 0.10) * gaussian(ax, 0.09, 0.10) * Math.min(1, (-z + 0.005) / 0.065);
     }
     case 'QUADS': {
-      if (z < -0.005 || ax > 0.21) return 0;
-      return gaussian(y, 0.70, 0.155) * gaussian(ax, 0.095, 0.08) * Math.min(1, (z + 0.005) / 0.06);
+      if (z < -0.01 || ax > 0.23 || y < -0.46 || y > -0.04) return 0;
+      return gaussian(y, -0.25, 0.145) * gaussian(ax, 0.115, 0.085) * Math.min(1, (z + 0.01) / 0.06);
     }
     case 'HAMSTRINGS': {
-      if (z > 0.005 || ax > 0.21) return 0;
-      return gaussian(y, 0.68, 0.14) * gaussian(ax, 0.095, 0.08) * Math.min(1, (-z + 0.005) / 0.06);
+      if (z > 0.005 || ax > 0.23 || y < -0.46 || y > -0.06) return 0;
+      return gaussian(y, -0.26, 0.14) * gaussian(ax, 0.115, 0.085) * Math.min(1, (-z + 0.005) / 0.06);
     }
     case 'CALVES': {
-      if (y > 0.52 || y < 0.10 || ax > 0.18) return 0;
-      return gaussian(y, 0.33, 0.11) * gaussian(ax, 0.09, 0.075) * Math.min(1, Math.max(0.25, (-z + 0.03) / 0.08));
+      if (y > -0.44 || y < -0.78 || ax > 0.27) return 0;
+      return gaussian(y, -0.60, 0.11) * gaussian(ax, 0.17, 0.085) * Math.min(1, Math.max(0.25, (-z + 0.025) / 0.08));
     }
   }
 }
 
 /**
- * Smoothly adjusts the mannequin rest geometry for authentic Female proportions
- * (slimmer shoulders & waist, subtly fuller hip contour, slightly sleeker stature).
+ * Clean Fresnel frosted-glass contour rim shader that gives the seamless athletic
+ * mannequin a crisp translucent white/silver silhouette edge on dark backgrounds.
  */
-function applyFemaleMannequinProportions(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-    const geom = obj.geometry.clone();
-    const pos = geom.attributes.position;
-    if (!pos) return;
-    for (let i = 0; i < pos.count; i += 1) {
-      let x = pos.getX(i);
-      const y = pos.getY(i);
-      let z = pos.getZ(i);
-      const shoulderBand = gaussian(y, 1.44, 0.14);
-      const waistBand = gaussian(y, 1.12, 0.10);
-      const hipBand = gaussian(y, 0.92, 0.11);
-      const chestBand = gaussian(y, 1.33, 0.08);
-      const isTorso = Math.abs(x) < 0.24;
-
-      if (isTorso) {
-        const sx = 0.95 - 0.09 * shoulderBand - 0.11 * waistBand + 0.11 * hipBand;
-        const sz = 0.95 - 0.05 * shoulderBand - 0.07 * waistBand + 0.08 * hipBand + (z > 0.02 ? 0.11 * chestBand : 0);
-        x *= sx;
-        z *= sz;
-      } else {
-        // Gently pull arm roots inward to match narrower shoulders
-        const sign = x >= 0 ? 1 : -1;
-        x = sign * Math.max(0.14, Math.abs(x) - 0.018 * shoulderBand);
+function createGlassRimMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xcbd5f5) },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 viewN = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalView = viewN;
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
       }
-      pos.setXYZ(i, x, y, z);
-    }
-    pos.needsUpdate = true;
-    geom.computeVertexNormals();
-    obj.geometry = geom;
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float fresnel = pow(1.0 - ndotv, 2.35);
+        float alpha = clamp(fresnel * 0.56, 0.0, 0.58);
+        gl_FragColor = vec4(uColor * (0.85 + fresnel * 0.45), alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
   });
 }
 
@@ -204,30 +206,25 @@ function getLoader(): GLTFLoader {
   return sharedGltfLoader;
 }
 
-interface CachedMannequin {
-  scene: THREE.Group;
-  animations: THREE.AnimationClip[];
-}
-
-let mannequinPromise: Promise<CachedMannequin> | null = null;
-function loadMannequin(): Promise<CachedMannequin> {
-  if (!mannequinPromise) {
-    mannequinPromise = new Promise<CachedMannequin>((resolve, reject) => {
+const mannequinCache = new Map<string, Promise<THREE.Group>>();
+function loadAthleticMannequin(sex: Sex): Promise<THREE.Group> {
+  const url = sex === 'FEMALE' ? '/models/mannequin_female.glb' : '/models/mannequin_male.glb';
+  let p = mannequinCache.get(url);
+  if (!p) {
+    p = new Promise<THREE.Group>((resolve, reject) => {
       getLoader().load(
-        '/models/mannequin.glb',
-        (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations ?? [] }),
+        url,
+        (gltf) => resolve(gltf.scene),
         undefined,
         (err) => {
-          mannequinPromise = null;
+          mannequinCache.delete(url);
           reject(err);
         }
       );
     });
+    mannequinCache.set(url, p);
   }
-  return mannequinPromise.then((a) => ({
-    scene: cloneSkinned(a.scene) as THREE.Group,
-    animations: a.animations,
-  }));
+  return p.then((g) => g.clone(true));
 }
 
 interface HighlightMeshRecord {
@@ -251,7 +248,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   focusArea = null,
   visceralFatAreaCm2 = 55,
   shellOpacity = 0.32,
-  heightPx = 370,
+  heightPx = 375,
   onZoomOut,
   onSelectStructure,
 }) => {
@@ -269,7 +266,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     setActiveSex(sex);
   }, [sex]);
 
-  // Resolve active zoom target from clicked area (or full body when null)
   const resolvedFocusArea: AnatomyFocusArea =
     focusArea ?? (mode === 'FAT' ? selectedFatRegion : null);
 
@@ -284,7 +280,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   const primaryKey = primaryMuscles.join(',');
   const secondaryKey = secondaryMuscles.join(',');
 
-  // Setup non-interactive Three.js scene with the smooth translucent athletic mannequin
   useEffect(() => {
     if (renderMode === '2D') return;
     const container = mountRef.current;
@@ -315,14 +310,13 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.22;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 20);
-    // Start smoothly from current target
     const curCam = {
       azimuth: targetCamRef.current.azimuth,
       radius: targetCamRef.current.radius,
@@ -340,23 +334,23 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     };
     applyCamToThree();
 
-    // Soft architectural studio lighting for translucent frosted-white mannequin
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x0f172a, 1.35);
+    // Sculptural studio lighting to show lean athletic chest, shoulders, abs & quad definition
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x0f172a, 1.35);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
-    keyLight.position.set(2.2, 3.2, 3.0);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.75);
+    keyLight.position.set(2.4, 3.2, 3.0);
     scene.add(keyLight);
 
     const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.95);
-    fillLight.position.set(-2.4, 1.8, -1.6);
+    fillLight.position.set(-2.5, 1.6, -1.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xfbbf24, 0.75);
-    rimLight.position.set(0.0, 2.0, -3.0);
+    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xfbbf24, 0.72);
+    rimLight.position.set(0.0, 2.2, -3.0);
     scene.add(rimLight);
 
-    // Subtle pedestal ring under feet (inspired by the studio mannequin stand!)
+    // Subtle mannequin pedestal ring
     const standRing = new THREE.Mesh(
       new THREE.RingGeometry(0.36, 0.385, 64),
       new THREE.MeshBasicMaterial({
@@ -373,52 +367,37 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     const rootPivot = new THREE.Group();
     scene.add(rootPivot);
 
-    loadMannequin()
-      .then(({ scene: model, animations }) => {
+    loadAthleticMannequin(activeSex)
+      .then((model) => {
         if (disposed) return;
 
-        if (activeSex === 'FEMALE') {
-          applyFemaleMannequinProportions(model);
-        }
-
-        // Freeze in the clean relaxed athletic standing stance ('idle') so arms hang naturally
-        const idleClip = animations.find((a) => a.name.toLowerCase() === 'idle') ?? animations[0];
-        if (idleClip) {
-          const mixer = new THREE.AnimationMixer(model);
-          const action = mixer.clipAction(idleClip);
-          action.play();
-          mixer.setTime(0.35);
-          model.updateMatrixWorld(true);
-        }
-
-        // Center mannequin vertically (-0.90 feet .. +0.90 head)
-        model.position.set(0, -0.9, 0);
-        if (activeSex === 'FEMALE') {
-          model.scale.setScalar(0.96);
-          model.position.y = -0.88;
-        }
-
-        // Unified 32% translucent frosted-white mannequin material (head, body, limbs, joints!)
-        const translucentMannequinMat = new THREE.MeshStandardMaterial({
-          color: 0xe6f0ff,
+        // Clean 32% translucent frosted-white athletic glass mannequin (seamless single mesh!)
+        const translucentMat = new THREE.MeshStandardMaterial({
+          color: 0xeaf2ff,
           emissive: 0x162b47,
           emissiveIntensity: 0.34,
-          roughness: 0.28,
+          roughness: 0.26,
           metalness: 0.08,
           transparent: true,
           opacity: shellOpacity,
           depthWrite: false,
         });
 
+        const rimMat = createGlassRimMaterial();
         const records: HighlightMeshRecord[] = [];
-        const overlayMeshes: Array<{ parent: THREE.Object3D; overlay: THREE.SkinnedMesh }> = [];
+        const extras: Array<{ parent: THREE.Object3D; child: THREE.Mesh }> = [];
 
         model.traverse((obj) => {
-          if (!(obj instanceof THREE.SkinnedMesh)) return;
-          obj.material = translucentMannequinMat;
+          if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+          obj.material = translucentMat;
           obj.renderOrder = 1;
 
-          // Build per-vertex anatomical weight table in rest pose for smooth glowing highlights
+          // Subtle frosted-glass edge contour
+          const rimMesh = new THREE.Mesh(obj.geometry, rimMat);
+          rimMesh.renderOrder = 2;
+          if (obj.parent) extras.push({ parent: obj.parent, child: rimMesh });
+
+          // Soft feathered glowing muscle / fat overlay right on the athletic surface
           const geom = obj.geometry.clone();
           const pos = geom.attributes.position;
           const count = pos.count;
@@ -448,18 +427,15 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             polygonOffsetFactor: -1,
           });
 
-          const overlay = new THREE.SkinnedMesh(geom, highlightMat);
-          overlay.bind(obj.skeleton, obj.bindMatrix);
-          overlay.renderOrder = 2;
-          if (obj.parent) {
-            overlayMeshes.push({ parent: obj.parent, overlay });
-          }
+          const overlayMesh = new THREE.Mesh(geom, highlightMat);
+          overlayMesh.renderOrder = 3;
+          if (obj.parent) extras.push({ parent: obj.parent, child: overlayMesh });
 
           records.push({ colorAttr, vertexCount: count, weights });
         });
 
-        for (const { parent, overlay } of overlayMeshes) {
-          parent.add(overlay);
+        for (const { parent, child } of extras) {
+          parent.add(child);
         }
 
         highlightRecordsRef.current = records;
@@ -470,20 +446,20 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         if (mode === 'FAT') {
           const vfaScale = Math.min(1.35, Math.max(0.75, visceralFatAreaCm2 / 60));
           const core = new THREE.Mesh(
-            new THREE.SphereGeometry(0.105, 32, 24),
+            new THREE.SphereGeometry(0.095, 32, 24),
             new THREE.MeshStandardMaterial({
               color: 0xfbbf24,
               emissive: 0xf97316,
               emissiveIntensity: 1.05,
               roughness: 0.25,
               transparent: true,
-              opacity: 0.22,
+              opacity: 0.24,
               depthWrite: false,
             })
           );
-          core.position.set(0, 0.16, 0.02);
-          core.scale.set(1.0 * vfaScale, 1.15 * vfaScale, 0.72 * vfaScale);
-          core.renderOrder = 3;
+          core.position.set(0, 0.19, 0.01);
+          core.scale.set(0.95 * vfaScale, 1.15 * vfaScale, 0.68 * vfaScale);
+          core.renderOrder = 4;
           rootPivot.add(core);
           visceralCoreRef.current = core;
         }
@@ -491,7 +467,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
         setLoading(false);
       })
       .catch((err) => {
-        console.error('Mannequin 3D load error:', err);
+        console.error('Athletic Mannequin 3D load error:', err);
         if (!disposed) {
           setWebglFailed(true);
           setLoading(false);
@@ -518,7 +494,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       const smooth = 1 - Math.exp(-5.8 * dt);
       const tgt = targetCamRef.current;
 
-      // Smooth cylindrical arc orbit + zoom into selected area (or back out to full body!)
       curCam.azimuth += shortestAngleDiff(curCam.azimuth, tgt.azimuth) * smooth;
       curCam.radius += (tgt.radius - curCam.radius) * smooth;
       curCam.camY += (tgt.camY - curCam.camY) * smooth;
@@ -546,8 +521,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       mode === 'FAT' && selectedFatRegion ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : [];
     const fatSet = new Set(fatMuscles);
 
-    // RGB colors (linear-friendly vibrant values)
-    const primaryCol = [0.13, 0.95, 0.61]; // Neon emerald #22f39b
+    const primaryCol = [0.13, 0.95, 0.61]; // Vivid neon emerald #22f39b
     const secondaryCol = [0.22, 0.74, 0.97]; // Electric cyan #38bdf8
     const fatCol = [0.98, 0.75, 0.14]; // Warm amber-gold #fbbf24
 
@@ -579,17 +553,17 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           arr[o] = primaryCol[0];
           arr[o + 1] = primaryCol[1];
           arr[o + 2] = primaryCol[2];
-          arr[o + 3] = Math.min(0.92, pW * 1.05);
+          arr[o + 3] = Math.min(0.92, pW * 1.1);
         } else if (mode === 'MUSCLE' && sW > 0.08) {
           arr[o] = secondaryCol[0];
           arr[o + 1] = secondaryCol[1];
           arr[o + 2] = secondaryCol[2];
-          arr[o + 3] = Math.min(0.68, sW * 0.75);
+          arr[o + 3] = Math.min(0.66, sW * 0.78);
         } else if (mode === 'FAT' && fW > 0.08) {
           arr[o] = fatCol[0];
           arr[o + 1] = fatCol[1];
           arr[o + 2] = fatCol[2];
-          arr[o + 3] = Math.min(0.88, fW * 0.98);
+          arr[o + 3] = Math.min(0.88, fW * 1.0);
         } else {
           arr[o] = 0;
           arr[o + 1] = 0;
@@ -603,7 +577,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     if (visceralCoreRef.current) {
       const mat = visceralCoreRef.current.material as THREE.MeshStandardMaterial;
       const isVisceral = selectedFatRegion === 'VISCERAL';
-      mat.opacity = isVisceral ? 0.9 : selectedFatRegion === null ? 0.34 : 0.14;
+      mat.opacity = isVisceral ? 0.92 : selectedFatRegion === null ? 0.34 : 0.14;
       mat.emissiveIntensity = isVisceral ? 1.25 : 0.45;
       mat.needsUpdate = true;
     }
@@ -706,7 +680,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
                 borderRadius: 12,
               }}
             >
-              Loading Translucent 3D Mannequin…
+              Loading Athletic 3D Mannequin…
             </div>
           )}
 
@@ -735,7 +709,7 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
               }}
             >
               <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
-              {isZoomed ? `Focused: ${focusLabel}` : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Full Body`}
+              {isZoomed ? `Focused: ${focusLabel}` : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Athletic Mannequin`}
             </span>
           </div>
         </div>
