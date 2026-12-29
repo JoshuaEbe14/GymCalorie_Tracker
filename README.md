@@ -59,12 +59,34 @@ npm run cap:ios
 ```
 
 
-## 3D Anatomy Viewer (Male & Female + Commercial Pack Drop-In)
+## Colour Themes
 
-EvidFit renders a real-time Three.js **Fresnel Hologram Shader** (translucent glowing blue outer silhouette + dark charcoal unselected muscles + glowing neon-emerald primary & cyan secondary muscles) plus a lightweight **2D Male/Female SVG fallback** (`2D Lite` toggle).
+The app is dark by default and each tab group has its own two-colour theme, with the dark colour carrying the page and the lighter one used as the accent:
 
-- **Automatic Sex Routing:** Automatically loads the Female anatomy view whenever `profile.sex === 'FEMALE'` (and Male for `'MALE'`), with an in-viewer `Male / Female` switcher and `Hologram / X-Ray` look toggle.
-- **Commercial Male & Female GLB Pack Drop-In (Zero Code Changes):** Out of the box, EvidFit bundles Z-Anatomy (`public/models/muscular.glb`) with smooth anatomical female proportion morphing. If you purchase a commercial Male & Female GLB muscle pack (such as the CGTrader/TurboSquid 43-exercise male + female GLB pack), simply drop the GLB files at:
-  - `public/models/male/muscular.glb`
-  - `public/models/female/muscular.glb`
-  EvidFit automatically detects and loads them, maps both Latin Z-Anatomy names and 20-group commercial pack muscle names through one shared mapper (`src/domain/anatomyMapper.ts`), and plays embedded GLTF animations if present.
+| Tabs | Theme |
+|------|-------|
+| Workout | Dark maroon + black |
+| Diary | Beige cream + black |
+| Today, Trends, Reports, Coach, Settings | Navy + baby blue |
+
+- **Where the colours live:** `src/styles/tokens.css`. `App.tsx` sets `data-section` on `<html>` from the active tab and the matching `:root[data-section=…]` block swaps the tokens, so components only ever use `var(--bg)`, `var(--surface)`, `var(--brand)` and so on. The dark panels around the 3D model use the `--hud-*` tokens.
+- **3D model colours:** WebGL cannot read CSS variables, so the model's palette for each theme is in `src/components/sectionTheme.ts`. A test in `src/components/__tests__/views.test.ts` fails if its highlight colours drift from `--hud-accent` / `--hud-accent-2`, or if a theme's text stops meeting WCAG AA contrast on its dark surfaces.
+- **Data colours stay put:** protein, carbs, fat and fibre, plus the success / warning colours, are the same on every tab so a macro never changes colour between screens.
+- **Light mode:** still available from the sun/moon button and Settings → Color Scheme; each theme has a light variant in the same hues.
+
+## 3D Anatomy Viewer
+
+**Workout · 3D Muscles** renders a clickable anatomical muscle model (`src/components/MuscleHologram3D.tsx` + `muscleHologramEngine.ts`): dark muscle tissue with fibre striations and red/blue surface vessels inside a translucent wire-lattice body shell, with the targeted groups glowing in the tab theme's primary and secondary highlight colours (crimson and peach on the Workout tab).
+
+- **Tap to inspect:** Tap any muscle to isolate its training group, see which anatomical muscles make up that group, and glide the camera in to frame it. Tap a different muscle and the camera moves there; tap empty space or `Zoom Out · Full Body` to pull back. Drag sideways to rotate (vertical swipes still scroll the page).
+- **Male / Female:** Female proportions are applied in the vertex shader, so both sexes share one mesh. The view follows `profile.sex`, with an in-viewer `Male / Female` switcher and a `2D Lite` SVG fallback for devices without WebGL.
+- **Model asset:** `public/models/anatomy_hologram.glb` (~1.6 MB, Draco) is generated from the bundled Z-Anatomy atlases (`muscular.glb`, `skeletal.glb`) by `node scripts/build-anatomy-hologram.mjs`. Re-run the script after changing which muscles are shown, the fibre layouts, the vessel paths or the skin shell. Atlas mesh names are mapped to training groups by `src/domain/anatomyMapper.ts`; the per-group muscle lists shown in the UI live in `src/domain/muscleAnatomy.ts`.
+- **Licence:** The model is derived from Z-Anatomy / BodyParts3D (CC BY-SA); see `public/models/Z_ANATOMY_LICENSE.txt` and `ANATOMY_HOLOGRAM_NOTICE.txt`.
+
+**Diary · 3D Body Composition Map** (`src/components/BodyCompositionMap.tsx`) uses the same model to show where the user's muscle and fat sit:
+
+- **Muscle (default):** each arm, the trunk and each leg is lit by its lean mass from the latest InBody / DEXA scan's segmental lean analysis: amber below, cream inside and blue above the typical band (arms 85–115 % of ideal, trunk and legs 90–110 %), brighter the more muscle it carries. Tap a segment on the model or its card to zoom in and see its lean mass, % of ideal, left-right balance and the weekly sets the training plan gives it.
+- **No scan, or a scan without segments:** segments are estimated from height, weight, sex and body-fat %, marked `≈ / Estimated`, and not rated against a band (`src/domain/bodyComposition.ts`).
+- **Fat:** subcutaneous depots are drawn as a warm layer on the skin and visceral fat as a glowing mass inside the abdomen, sized from the scan's visceral fat area (`analyzeBodyFatStorage` in `src/domain/nutritionQuality.ts`).
+
+The older smooth-mannequin viewer (`ClinicalAnatomy3D.tsx`, `mannequin_male.glb` / `mannequin_female.glb`) is no longer used by any screen.

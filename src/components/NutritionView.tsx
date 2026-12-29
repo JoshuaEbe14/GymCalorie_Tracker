@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { MealPhotoEstimatorAdapter, VerifiedFoodAdapter } from '../adapters/foodDataAdapter';
 import { NativeBridge } from '../adapters/nativeBridge';
+import { analyzeMuscleDistribution } from '../domain/bodyComposition';
 import { NutritionPlanner } from '../domain/nutrition';
 import {
   analyzeBodyFatStorage,
@@ -25,7 +26,7 @@ import {
 import { createSampleInBody770Report } from '../domain/reportEngine';
 import type { FoodItem, MealSlot, PhotoEstimate, Portion, PortionKind } from '../domain/types';
 import { useApp } from '../services/appStore';
-import { BodyFatStorageMap } from './BodyFatStorageMap';
+import { BodyCompositionMap } from './BodyCompositionMap';
 import { CircularRing, MacroTargetsCard, SmartwatchAutoStrip } from './EnergyRings';
 import { ModalDialog } from './ModalDialog';
 
@@ -65,6 +66,14 @@ export const NutritionView: React.FC = () => {
     fallbackWeightKg: latestWeightKg,
     fallbackBfPct: bfpEstimate.pct,
     sex: state.profile.sex,
+    todayIso,
+  });
+  const muscleDistribution = analyzeMuscleDistribution({
+    latestReport: latestScan,
+    fallbackWeightKg: latestWeightKg,
+    fallbackBfPct: bfpEstimate.pct,
+    sex: state.profile.sex,
+    heightCm: state.profile.heightCm,
     todayIso,
   });
 
@@ -533,14 +542,16 @@ export const NutritionView: React.FC = () => {
         </section>
       </div>
 
-      {/* Where Fat Is Currently Stored in Your Body (Based on InBody 770 Scan) */}
-      <BodyFatStorageMap
+      {/* Where the user's muscle sits (and, on the Fat tab, where fat is stored), from their InBody / DEXA scan */}
+      <BodyCompositionMap
         sex={state.profile.sex}
-        analysis={fatStorage}
+        muscle={muscleDistribution}
+        fat={fatStorage}
+        weeklySetsPerMuscle={state.trainingPlan.weeklySetsPerMuscle}
         hasUploadedScan={Boolean(latestScan)}
         onLoadSampleInBody={() => {
           addBodyCompReport(createSampleInBody770Report());
-          notify('Loaded InBody 770 scan into your Body Fat Storage Map!');
+          notify('Loaded the sample InBody 770 scan into your Body Composition Map.');
         }}
       />
 
@@ -842,7 +853,7 @@ export const NutritionView: React.FC = () => {
                   style={{
                     position: 'absolute',
                     inset: '25% 12%',
-                    border: '2px solid #22f39b',
+                    border: '2px solid var(--brand)',
                     borderRadius: 10,
                     pointerEvents: 'none',
                   }}

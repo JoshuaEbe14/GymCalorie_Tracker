@@ -1,11 +1,13 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
+import { MUSCLE_GROUP_ANATOMY } from '../domain/muscleAnatomy';
 import type { MuscleGroup, Sex } from '../domain/types';
 import { ErrorBoundary } from './ErrorBoundary';
+import type { MuscleStructureInfo } from './MuscleHologram3D';
 import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
-const LazyAnatomy3D = lazy(() =>
-  import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
+const LazyMuscleHologram = lazy(() =>
+  import('./MuscleHologram3D').then((m) => ({ default: m.MuscleHologram3D }))
 );
 
 interface MuscleAnatomyMapProps {
@@ -45,6 +47,8 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   onClearFocus,
 }) => {
   const [selectedRingMuscle, setSelectedRingMuscle] = useState<MuscleGroup | null>(null);
+  /** The exact anatomical muscle last tapped on the 3D model (may belong to no tracked group) */
+  const [tappedMuscle, setTappedMuscle] = useState<MuscleStructureInfo | null>(null);
 
   const activePrimary = useMemo(
     () => (selectedRingMuscle ? [selectedRingMuscle] : primaryMuscles),
@@ -67,8 +71,33 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   const secondarySet = new Set<MuscleGroup>(activeSecondary.filter((m) => !primarySet.has(m)));
 
   const handleRingClick = (m: MuscleGroup) => {
+    setTappedMuscle(null);
     setSelectedRingMuscle((prev) => (prev === m ? null : m));
   };
+
+  const showFullBody = () => {
+    setTappedMuscle(null);
+    setSelectedRingMuscle(null);
+    onClearFocus?.();
+  };
+
+  /** Tap on the 3D model: isolate that muscle's group and zoom to it; empty space steps back out. */
+  const handleModelTap = (info: MuscleStructureInfo | null) => {
+    if (!info) {
+      setTappedMuscle(null);
+      if (selectedRingMuscle) setSelectedRingMuscle(null);
+      else onClearFocus?.();
+      return;
+    }
+    setTappedMuscle(info);
+    setSelectedRingMuscle(info.muscleGroup);
+  };
+
+  const detailGroup = selectedRingMuscle;
+  const detailAnatomy = detailGroup ? MUSCLE_GROUP_ANATOMY[detailGroup] : null;
+  const detailRing = detailGroup ? MUSCLE_RING_ORDER.find((r) => r.key === detailGroup) : undefined;
+  const detailSets = detailGroup ? weeklySetsPerMuscle[detailGroup] ?? 0 : 0;
+  const untrackedTap = tappedMuscle && tappedMuscle.muscleGroup === null ? tappedMuscle : null;
 
   return (
     <section className="cyber-hud-card" aria-label="3D Muscle Anatomy View">
@@ -80,57 +109,45 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             <span className="cyber-pill">
               <Sparkles size={11} aria-hidden="true" />
               {selectedRingMuscle
-                ? `Isolating: ${selectedRingMuscle.replace(/_/g, ' ')}`
+                ? `Isolating: ${MUSCLE_GROUP_ANATOMY[selectedRingMuscle].label}`
                 : focusTitle ?? 'Session Focus'}
             </span>
           </div>
           <div className="cyber-hud-sub">
-            3D ANATOMY VIEW · TIME SINCE TRAINED <span className="cyber-green tabular">{recoveryCountdown}</span>
+            3D ANATOMY VIEW · TIME SINCE TRAINED <span className="cyber-accent tabular">{recoveryCountdown}</span>
           </div>
         </div>
 
         <div className="row" style={{ gap: '0.85rem', flexShrink: 0 }}>
           <div style={{ textAlign: 'right' }}>
             <div className="cyber-mini-label">BUILDING</div>
-            <div className="cyber-stat-num cyber-green tabular">{buildingCount}</div>
+            <div className="cyber-stat-num cyber-accent tabular">{buildingCount}</div>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div className="cyber-mini-label">SORE</div>
-            <div className="cyber-stat-num tabular" style={{ color: soreCount > 0 ? '#fbbf24' : '#64748b' }}>
+            <div className="cyber-stat-num tabular" style={{ color: soreCount > 0 ? '#fbbf24' : 'var(--hud-faint)' }}>
               {soreCount}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Legend & Reset */}
+      {/* Legend */}
       <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.45rem' }}>
-        <div className="row-wrap" style={{ gap: '0.6rem', fontSize: '0.73rem', color: '#94a3b8' }}>
+        <div className="row-wrap" style={{ gap: '0.6rem', fontSize: '0.73rem', color: 'var(--hud-muted)' }}>
           <span className="row" style={{ gap: '0.3rem' }}>
-            <span className="legend-dot" style={{ background: '#22f39b', boxShadow: '0 0 8px #22f39b' }} />
+            <span className="legend-dot" style={{ background: 'var(--hud-accent)', boxShadow: '0 0 8px var(--hud-accent)' }} />
             Primary Focus
           </span>
           <span className="row" style={{ gap: '0.3rem' }}>
-            <span className="legend-dot" style={{ background: '#38bdf8', boxShadow: '0 0 8px #38bdf8' }} />
+            <span className="legend-dot" style={{ background: 'var(--hud-accent-2)', boxShadow: '0 0 8px var(--hud-accent-2)' }} />
             Secondary Synergist
           </span>
         </div>
 
-        {(selectedRingMuscle || onClearFocus) && (
-          <button
-            type="button"
-            className="cyber-toggle-btn"
-            onClick={() => {
-              setSelectedRingMuscle(null);
-              onClearFocus?.();
-            }}
-          >
-            Show Full Body
-          </button>
-        )}
       </div>
 
-      {/* Non-Interactive Translucent 3D Mannequin with Smooth Auto-Zoom */}
+      {/* Clickable anatomical muscle model: tap a muscle to isolate its group and zoom in */}
       <ErrorBoundary
         fallback={
           <MuscleMap2DFallback
@@ -149,34 +166,75 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
                 height: 370,
                 display: 'grid',
                 placeItems: 'center',
-                color: '#94a3b8',
+                color: 'var(--hud-muted)',
                 fontSize: '0.86rem',
               }}
             >
-              Loading Translucent 3D Mannequin…
+              Loading 3D Muscle Anatomy…
             </div>
           }
         >
-          <LazyAnatomy3D
-            mode="MUSCLE"
+          <LazyMuscleHologram
             sex={sex}
             primaryMuscles={activePrimary}
             secondaryMuscles={activeSecondary}
             focusArea={zoomFocusArea}
-            shellOpacity={0.32}
             heightPx={370}
-            onZoomOut={() => {
-              setSelectedRingMuscle(null);
-              onClearFocus?.();
-            }}
-            onSelectStructure={({ muscleGroup }) => {
-              if (muscleGroup) handleRingClick(muscleGroup);
-            }}
+            onZoomOut={showFullBody}
+            onSelectStructure={handleModelTap}
           />
         </Suspense>
       </ErrorBoundary>
 
-      {/* Bottom Neon Emerald Muscle Stimulus Rings */}
+      {/* What was tapped: the muscles inside the isolated group and how to train them */}
+      {(detailAnatomy || untrackedTap) && (
+        <div className="muscle-detail-panel" aria-live="polite">
+          {detailAnatomy && detailGroup ? (
+            <>
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="cyber-mini-label">TARGETED MUSCLE GROUP</div>
+                  <div className="muscle-detail-title">{detailAnatomy.label}</div>
+                </div>
+                {detailRing && (
+                  <span className="cyber-pill tabular">
+                    {detailSets} / {detailRing.weeklyTarget} sets this week
+                  </span>
+                )}
+              </div>
+              {tappedMuscle && tappedMuscle.muscleGroup === detailGroup && (
+                <div className="muscle-detail-tapped">
+                  You tapped <strong>{tappedMuscle.clinicalName}</strong>
+                </div>
+              )}
+              <div className="muscle-chip-row" role="list" aria-label={`Muscles in ${detailAnatomy.label}`}>
+                {detailAnatomy.muscles.map((name) => (
+                  <span key={name} role="listitem" className="muscle-chip">
+                    {name}
+                  </span>
+                ))}
+              </div>
+              <div className="muscle-detail-note">{detailAnatomy.action}</div>
+              <div className="muscle-detail-note">
+                <span style={{ color: 'var(--hud-muted)' }}>Trained by:</span> {detailAnatomy.trainedBy}
+              </div>
+            </>
+          ) : (
+            untrackedTap && (
+              <>
+                <div className="cyber-mini-label">SUPPORTING MUSCLE</div>
+                <div className="muscle-detail-title">{untrackedTap.clinicalName}</div>
+                <div className="muscle-detail-note">
+                  A stabiliser that works alongside the main movers. It is not tracked as its own training
+                  target, so it has no weekly set goal.
+                </div>
+              </>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Weekly muscle stimulus rings */}
       <div className="cyber-rings-scroller" role="list" aria-label="Weekly muscle stimulus rings">
         {MUSCLE_RING_ORDER.map(({ key, label, weeklyTarget }) => {
           const sets = weeklySetsPerMuscle[key] ?? 0;
@@ -186,12 +244,12 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
           const circ = 2 * Math.PI * radius;
           const isActive = primarySet.has(key) || secondarySet.has(key);
           const strokeCol = primarySet.has(key)
-            ? '#22f39b'
+            ? 'var(--hud-accent)'
             : secondarySet.has(key)
-              ? '#38bdf8'
+              ? 'var(--hud-accent-2)'
               : pct >= 70
-                ? '#22f39b'
-                : '#475569';
+                ? 'var(--hud-accent)'
+                : 'var(--hud-faint)';
 
           return (
             <button
@@ -204,20 +262,20 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             >
               <div className="cyber-mini-ring">
                 <svg viewBox="0 0 52 52" aria-hidden="true">
-                  <circle cx="26" cy="26" r={radius} fill="none" stroke="#1e293b" strokeWidth="4.2" />
+                  <circle cx="26" cy="26" r={radius} fill="none" style={{ stroke: 'var(--hud-track)' }} strokeWidth="4.2" />
                   <circle
                     cx="26"
                     cy="26"
                     r={radius}
                     fill="none"
-                    stroke={strokeCol}
+                    style={{ stroke: strokeCol }}
                     strokeWidth="4.2"
                     strokeLinecap="round"
                     strokeDasharray={circ}
                     strokeDashoffset={circ * (1 - ringFill)}
                   />
                 </svg>
-                <span className="cyber-ring-pct tabular" style={{ color: isActive ? '#ffffff' : '#cbd5e1' }}>
+                <span className="cyber-ring-pct tabular" style={{ color: isActive ? 'var(--hud-text)' : 'var(--hud-text-soft)' }}>
                   {pct}%
                 </span>
               </div>

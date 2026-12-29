@@ -39,6 +39,8 @@ export function resolveAnatomyModelSpec(sex: Sex): AnatomyModelSpec {
  */
 export function isObstructiveConnectiveMesh(rawName: string): boolean {
   const n = rawName.toLowerCase();
+  // "Tensor fasciae latae" is a hip muscle whose name merely contains "fascia"
+  if (/tensor[ _-]fasciae/.test(n)) return false;
   return (
     n.includes('fascia') ||
     n.includes('bursa') ||
@@ -69,6 +71,18 @@ export function isHeadOrFacialMesh(rawName: string): boolean {
 }
 
 /**
+ * Intrinsic hand / foot muscles and the forearm / shin muscles that move the wrist, fingers and
+ * toes. They are real anatomy on the 3D model, but none of them is a tracked training group, and
+ * several share words with large muscles ("adductor pollicis", "oblique head of adductor hallucis").
+ */
+export function isDistalLimbMuscle(rawName: string): boolean {
+  const n = rawName.toLowerCase().replace(/[_-]/g, ' ');
+  return /pollicis|hallucis|digiti|digitorum|indicis|interosse|lumbrical|plantae|carpi|palmaris|pronator|supinator|\bof (hand|foot)\b/.test(
+    n
+  );
+}
+
+/**
  * Maps BOTH Z-Anatomy / BodyParts3D Latin clinical node names AND commercial
  * 20-group fitness GLB pack names (e.g., CGTrader / TurboSquid male & female packs)
  * to our app's unified MuscleGroup taxonomy.
@@ -76,6 +90,17 @@ export function isHeadOrFacialMesh(rawName: string): boolean {
 export function mapAnatomyNameToMuscleGroup(rawName: string): MuscleGroup | null {
   const n = rawName.toLowerCase().replace(/[_-]/g, ' ');
   if (isObstructiveConnectiveMesh(n)) return null;
+  if (isDistalLimbMuscle(n)) return null;
+
+  // Checked before the arm so "biceps femoris" is never mistaken for the biceps brachii
+  if (
+    n.includes('biceps femoris') ||
+    n.includes('semitendinosus') ||
+    n.includes('semimembranosus') ||
+    n.includes('hamstring')
+  ) {
+    return 'HAMSTRINGS';
+  }
 
   if (n.includes('pectoralis') || n.includes('chest') || /\bpecs?\b/.test(n)) return 'CHEST';
 
@@ -137,19 +162,10 @@ export function mapAnatomyNameToMuscleGroup(rawName: string): MuscleGroup | null
     n.includes('vastus medialis') ||
     n.includes('vastus intermedius') ||
     n.includes('sartorius') ||
-    n.includes('quad') ||
+    /\bquads?\b|quadriceps/.test(n) ||
     n.includes('adductor')
   ) {
     return 'QUADS';
-  }
-
-  if (
-    n.includes('biceps femoris') ||
-    n.includes('semitendinosus') ||
-    n.includes('semimembranosus') ||
-    n.includes('hamstring')
-  ) {
-    return 'HAMSTRINGS';
   }
 
   if (
@@ -173,6 +189,53 @@ export function mapAnatomyNameToMuscleGroup(rawName: string): MuscleGroup | null
   }
 
   return null;
+}
+
+/** The three kinds of body segment a segmental body-composition scan (InBody, DEXA) reports on. */
+export type BodyRegion = 'ARM' | 'TRUNK' | 'LEG';
+
+/**
+ * Sorts a muscle into the body segment a segmental scan counts it under: an arm (shoulder cap to
+ * fingertips), the trunk (neck, chest, back and core) or a leg (glutes and hip down to the toes).
+ * Works on the same atlas / fitness-pack names as `mapAnatomyNameToMuscleGroup`.
+ */
+export function mapAnatomyNameToBodyRegion(rawName: string): BodyRegion {
+  const n = rawName.toLowerCase().replace(/[_-]/g, ' ');
+
+  // Shin and foot muscles first: many share words with their forearm and hand counterparts
+  if (
+    /hallucis|plantar|plantae|\bof foot\b|digitorum (longus|brevis)|fibularis|peroneus|popliteus|calcaneal/.test(n)
+  ) {
+    return 'LEG';
+  }
+  // Whatever distal muscles remain move the wrist, thumb and fingers
+  if (isDistalLimbMuscle(n)) return 'ARM';
+
+  switch (mapAnatomyNameToMuscleGroup(n)) {
+    case 'CHEST':
+    case 'BACK':
+    case 'ABS':
+      return 'TRUNK';
+    case 'BICEPS':
+    case 'TRICEPS':
+    case 'FRONT_DELTS':
+    case 'SIDE_DELTS':
+      return 'ARM';
+    case 'REAR_DELTS':
+      // Infraspinatus and teres minor train with the rear delts but sit on the shoulder blade
+      return n.includes('delt') || n.includes('shoulder') ? 'ARM' : 'TRUNK';
+    case 'QUADS':
+    case 'HAMSTRINGS':
+    case 'GLUTES':
+    case 'CALVES':
+      return 'LEG';
+    default:
+      break;
+  }
+
+  // Untracked hip and thigh muscles; everything else left over is neck, rib-cage or deep core
+  if (/gracilis|pectineus|gemellus|obturator|quadratus femoris|iliotibial/.test(n)) return 'LEG';
+  return 'TRUNK';
 }
 
 /**

@@ -1,34 +1,66 @@
-/* EvidFit × Aniq-UI Kinora Design Tokens — Athletic Obsidian Dark + Electric Lime (#9ae600) */
+/*
+ * EvidFit design tokens.
+ *
+ * Three colour themes, picked by tab (App.tsx sets `data-section` on <html>):
+ *   core       navy + baby blue      Today, Trends, Reports, Coach, Settings
+ *   training   dark maroon + black   Workout
+ *   nutrition  beige cream + black   Diary
+ *
+ * Dark is the default appearance: the dark colour of each pair carries the page and the lighter
+ * one is the accent. Every theme also has a light variant for the optional light mode.
+ */
 
 :root {
   color-scheme: dark light;
 
-  /* Crisp athletic light & deep carbon obsidian dark surfaces */
-  --bg-light: #f5f7f9;
-  --bg-dark: #090a0d;
+  /* ── core: navy + baby blue ─────────────────────────────────────────────── */
+  --bg-dark: #050b1a;
+  --surface-dark: #0b1530;
+  --surface-subtle-dark: #132044;
+  --border-dark: #22335f;
+  --text-dark: #eef4ff;
+  --text-muted-dark: #93a6c8;
+  --brand-dark: #89cff0;
+  --brand-btn-bg-dark: #89cff0;
+  --brand-btn-hover-dark: #a9dcf6;
+  --brand-btn-deep-dark: #4a9ad0;
+  --brand-text-dark: #051226;
+  --accent-dark: #a9bcff;
+
+  --bg-light: #f2f6fb;
   --surface-light: #ffffff;
-  --surface-dark: #111318;
-  --surface-subtle-light: #eef1f5;
-  --surface-subtle-dark: #181b22;
-  --border-light: #dfe4ec;
-  --border-dark: #232836;
+  --surface-subtle-light: #e8eff8;
+  --border-light: #d3deee;
+  --text-light: #0b1730;
+  --text-muted-light: #55657f;
+  --brand-light: #1e3a8a;
+  --brand-btn-bg-light: #1e3a8a;
+  --brand-btn-hover-light: #2647a8;
+  --brand-btn-deep-light: #13265e;
+  --brand-text-light: #ffffff;
+  --accent-light: #2563eb;
 
-  --text-light: #0d1017;
-  --text-dark: #f4f6fa;
-  --text-muted-light: #5c6578;
-  --text-muted-dark: #8e98ab;
+  --brand-glow: rgba(137, 207, 240, 0.26);
+  /* Outline of filled buttons; only needed where the fill is close to the card colour */
+  --brand-btn-border: transparent;
 
-  /* Kinora Signature Electric Lime Accent (#9ae600) with AAA contrast button ink */
-  --brand-light: #4d7c0f;
-  --brand-dark: #9ae600;
-  --brand-btn-bg: #9ae600;
-  --brand-btn-hover: #a8f50f;
-  --brand-text-light: #090a0d;
-  --brand-text-dark: #090a0d;
-  --brand-glow: rgba(154, 230, 0, 0.28);
+  /* Always-dark panels around the 3D anatomy model (same in light mode).
+     --hud-accent / --hud-accent-2 must match `primary` / `secondary` in components/sectionTheme.ts */
+  --hud-bg: #060b14;
+  --hud-stage: #04070d;
+  --hud-panel: rgba(8, 16, 29, 0.82);
+  --hud-chip: rgba(15, 23, 42, 0.75);
+  --hud-track: #1e293b;
+  --hud-line: rgba(56, 189, 248, 0.05);
+  --hud-border: rgba(56, 189, 248, 0.22);
+  --hud-text: #f8fafc;
+  --hud-text-soft: #cbd5e1;
+  --hud-muted: #94a3b8;
+  --hud-faint: #64748b;
+  --hud-accent: #22f39b;
+  --hud-accent-2: #38bdf8;
 
-  --accent-light: #0284c7;
-  --accent-dark: #38bdf8;
+  /* ── data colours: the same on every tab, so a macro keeps its colour ──── */
   --protein-light: #059669;
   --protein-dark: #9ae600;
   --carbs-light: #0284c7;
@@ -53,6 +85,9 @@
   --text: var(--text-light);
   --text-muted: var(--text-muted-light);
   --brand: var(--brand-light);
+  --brand-btn-bg: var(--brand-btn-bg-light);
+  --brand-btn-hover: var(--brand-btn-hover-light);
+  --brand-btn-deep: var(--brand-btn-deep-light);
   --brand-text: var(--brand-text-light);
   --accent: var(--accent-light);
   --protein: var(--protein-light);
@@ -78,6 +113,100 @@
   --sidebar-width: 248px;
 }
 
+/* ── training (Workout): dark maroon + black ──────────────────────────────── */
+:root[data-section='training'] {
+  --bg-dark: #070304;
+  --surface-dark: #1d0a10;
+  --surface-subtle-dark: #2a0e17;
+  --border-dark: #4a1826;
+  --text-dark: #fbeff1;
+  --text-muted-dark: #bd9ea5;
+  /* Maroon itself is too dark to read as text on black, so text and icons use a light tint of it */
+  --brand-dark: #ec8497;
+  --brand-btn-bg-dark: #8e1b33;
+  --brand-btn-hover-dark: #a82241;
+  --brand-btn-deep-dark: #560d1d;
+  --brand-text-dark: #fff3f5;
+  /* Same as the 3D model's secondary highlight, so "+ secondary muscle" tags match it */
+  --accent-dark: #ffc27a;
+
+  --bg-light: #faf4f5;
+  --surface-light: #ffffff;
+  --surface-subtle-light: #f5e8ea;
+  --border-light: #e8d2d6;
+  --text-light: #2a0d14;
+  --text-muted-light: #7a5a61;
+  --brand-light: #8e1b33;
+  --brand-btn-bg-light: #8e1b33;
+  --brand-btn-hover-light: #a82241;
+  --brand-btn-deep-light: #560d1d;
+  --brand-text-light: #ffffff;
+  --accent-light: #9a3412;
+
+  --brand-glow: rgba(190, 40, 75, 0.36);
+  /* Maroon buttons sit on maroon cards, so a lighter edge marks where the button ends */
+  --brand-btn-border: rgba(236, 132, 151, 0.5);
+
+  --hud-bg: #0b0406;
+  --hud-stage: #070304;
+  --hud-panel: rgba(22, 7, 11, 0.84);
+  --hud-chip: rgba(42, 14, 23, 0.78);
+  --hud-track: #3a1620;
+  --hud-line: rgba(236, 132, 151, 0.05);
+  --hud-border: rgba(236, 132, 151, 0.22);
+  --hud-text: #fbeff1;
+  --hud-text-soft: #e6d0d5;
+  --hud-muted: #b99ba2;
+  --hud-faint: #8a6a72;
+  --hud-accent: #f43f5e;
+  --hud-accent-2: #ffc27a;
+}
+
+/* ── nutrition (Diary): beige cream + black ───────────────────────────────── */
+:root[data-section='nutrition'] {
+  --bg-dark: #080706;
+  --surface-dark: #15130f;
+  --surface-subtle-dark: #211e17;
+  --border-dark: #3a342a;
+  --text-dark: #f6f0e4;
+  --text-muted-dark: #ada391;
+  --brand-dark: #e8dcc0;
+  --brand-btn-bg-dark: #e8dcc0;
+  --brand-btn-hover-dark: #f4ecd8;
+  --brand-btn-deep-dark: #c4b38b;
+  --brand-text-dark: #15120b;
+  --accent-dark: #d9b880;
+
+  --bg-light: #f7f1e3;
+  --surface-light: #fffdf7;
+  --surface-subtle-light: #f0e7d3;
+  --border-light: #e0d4ba;
+  --text-light: #1a1712;
+  --text-muted-light: #6b6252;
+  --brand-light: #2b2417;
+  --brand-btn-bg-light: #1f1b14;
+  --brand-btn-hover-light: #3a3326;
+  --brand-btn-deep-light: #000000;
+  --brand-text-light: #f6efe0;
+  --accent-light: #8a6a2f;
+
+  --brand-glow: rgba(232, 220, 192, 0.2);
+
+  --hud-bg: #0a0907;
+  --hud-stage: #060504;
+  --hud-panel: rgba(18, 16, 12, 0.84);
+  --hud-chip: rgba(33, 30, 23, 0.78);
+  --hud-track: #2e2a22;
+  --hud-line: rgba(232, 220, 192, 0.05);
+  --hud-border: rgba(232, 220, 192, 0.2);
+  --hud-text: #f6f0e4;
+  --hud-text-soft: #dcd3c2;
+  --hud-muted: #a79e8d;
+  --hud-faint: #7a7263;
+  --hud-accent: #e8dcc0;
+  --hud-accent-2: #d09a57;
+}
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --bg: var(--bg-dark);
@@ -87,6 +216,9 @@
     --text: var(--text-dark);
     --text-muted: var(--text-muted-dark);
     --brand: var(--brand-dark);
+    --brand-btn-bg: var(--brand-btn-bg-dark);
+    --brand-btn-hover: var(--brand-btn-hover-dark);
+    --brand-btn-deep: var(--brand-btn-deep-dark);
     --brand-text: var(--brand-text-dark);
     --accent: var(--accent-dark);
     --protein: var(--protein-dark);
@@ -109,6 +241,9 @@
   --text: var(--text-dark);
   --text-muted: var(--text-muted-dark);
   --brand: var(--brand-dark);
+  --brand-btn-bg: var(--brand-btn-bg-dark);
+  --brand-btn-hover: var(--brand-btn-hover-dark);
+  --brand-btn-deep: var(--brand-btn-deep-dark);
   --brand-text: var(--brand-text-dark);
   --accent: var(--accent-dark);
   --protein: var(--protein-dark);
@@ -125,33 +260,6 @@
   color-scheme: light;
 }
 
-/* Kinora Dynamic Accent Presets (configurable in Settings) */
-:root[data-accent='emerald'] {
-  --brand-light: #059669;
-  --brand-dark: #22c55e;
-  --brand-btn-bg: #22c55e;
-  --brand-btn-hover: #34d399;
-  --brand-glow: rgba(34, 197, 94, 0.28);
-}
-
-:root[data-accent='blue'] {
-  --brand-light: #2563eb;
-  --brand-dark: #3b82f6;
-  --brand-btn-bg: #3b82f6;
-  --brand-btn-hover: #60a5fa;
-  --brand-text-light: #ffffff;
-  --brand-text-dark: #ffffff;
-  --brand-glow: rgba(59, 130, 246, 0.28);
-}
-
-:root[data-accent='amber'] {
-  --brand-light: #d97706;
-  --brand-dark: #f59e0b;
-  --brand-btn-bg: #f59e0b;
-  --brand-btn-hover: #fbbf24;
-  --brand-glow: rgba(245, 158, 11, 0.28);
-}
-
 @supports (color: light-dark(white, black)) {
   :root {
     --bg: light-dark(var(--bg-light), var(--bg-dark));
@@ -161,6 +269,9 @@
     --text: light-dark(var(--text-light), var(--text-dark));
     --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
     --brand: light-dark(var(--brand-light), var(--brand-dark));
+    --brand-btn-bg: light-dark(var(--brand-btn-bg-light), var(--brand-btn-bg-dark));
+    --brand-btn-hover: light-dark(var(--brand-btn-hover-light), var(--brand-btn-hover-dark));
+    --brand-btn-deep: light-dark(var(--brand-btn-deep-light), var(--brand-btn-deep-dark));
     --brand-text: light-dark(var(--brand-text-light), var(--brand-text-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --protein: light-dark(var(--protein-light), var(--protein-dark));

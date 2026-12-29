@@ -1,5 +1,6 @@
 import React from 'react';
 import type { MuscleGroup, Sex } from '../domain/types';
+import { useHologramPalette } from './sectionTheme';
 
 interface MuscleMap2DFallbackProps {
   sex: Sex;
@@ -19,13 +20,14 @@ export const MuscleMap2DFallback: React.FC<MuscleMap2DFallbackProps> = ({
   onSelectMuscle,
 }) => {
   const isFemale = sex === 'FEMALE';
+  const palette = useHologramPalette();
   const pSet = new Set(primaryMuscles);
   const sSet = new Set(secondaryMuscles.filter((m) => !pSet.has(m)));
 
   const fillFor = (m: MuscleGroup) => {
-    if (pSet.has(m)) return '#22f39b';
-    if (sSet.has(m)) return '#38bdf8';
-    return '#1d2638';
+    if (pSet.has(m)) return palette.primary;
+    if (sSet.has(m)) return palette.secondary;
+    return palette.muscle;
   };
 
   const opacityFor = (m: MuscleGroup) => {
@@ -52,7 +54,7 @@ export const MuscleMap2DFallback: React.FC<MuscleMap2DFallbackProps> = ({
 
   const renderFigure = (side: 'FRONT' | 'BACK') => (
     <div style={{ flex: 1, minWidth: 135, textAlign: 'center' }}>
-      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '0.2rem' }}>
+      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--hud-muted)', letterSpacing: '0.08em', marginBottom: '0.2rem' }}>
         {side} ({isFemale ? 'FEMALE' : 'MALE'})
       </div>
       <svg viewBox="0 0 200 320" style={{ width: '100%', maxWidth: 195, height: 'auto', display: 'block', margin: '0 auto' }}>
@@ -73,8 +75,8 @@ export const MuscleMap2DFallback: React.FC<MuscleMap2DFallbackProps> = ({
           </filter>
         </defs>
 
-        {/* Translucent Holographic Blue Outer Silhouette */}
-        <g stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.6" fill="#0d1b2f" fillOpacity="0.48">
+        {/* Translucent holographic outer silhouette */}
+        <g stroke={palette.shell} strokeOpacity="0.45" strokeWidth="1.6" fill={palette.bone} fillOpacity="0.48">
           <ellipse cx="100" cy="24" rx={isFemale ? 13.5 : 15} ry="17" />
           <rect x="92" y="38" width="16" height="10" rx="4" />
           <path d={torsoPath} />

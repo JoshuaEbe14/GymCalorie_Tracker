@@ -6,11 +6,21 @@ import {
 import {
   classifyVisceralMesh,
   formatClinicalAnatomyLabel,
+  isDistalLimbMuscle,
   isHeadOrFacialMesh,
   isObstructiveConnectiveMesh,
+  mapAnatomyNameToBodyRegion,
   mapAnatomyNameToMuscleGroup,
   resolveAnatomyModelSpec,
 } from '../anatomyMapper';
+import {
+  BODY_SEGMENT_ANATOMY,
+  BODY_SEGMENT_ORDER,
+  analyzeMuscleDistribution,
+  bodyCompSourceLabel,
+  classifyLeanStatus,
+} from '../bodyComposition';
+import { MUSCLE_GROUP_ANATOMY, muscleGroupLabel } from '../muscleAnatomy';
 import { AICoachService, type CoachDomainContext } from '../aiCoach';
 import { BodyCompReportAnalyzer, BodyMetricsCalculator, BodyTypeClassifier } from '../bodyMetrics';
 import { EvidenceRegistry } from '../evidenceRegistry';
@@ -673,6 +683,172 @@ describe('Protein/Fat Quality Categorization & InBody 770 Fat-Storage Map', () =
   });
 });
 
+describe('Segmental muscle distribution (Diary body-composition map)', () => {
+  const base = { fallbackWeightKg: 78, fallbackBfPct: 21, sex: 'MALE' as const, heightCm: 176, todayIso: '2026-12-29' };
+
+  it('reads each segment straight from an InBody 770 segmental lean analysis', () => {
+    const scan = { ...createSampleInBody770Report(), id: 'inb-770' };
+    const map = analyzeMuscleDistribution({ ...base, latestReport: scan });
+
+    expect(map.basis).toBe('SCAN_SEGMENTAL');
+    expect(map.sourceLabel).toBe('InBody Scan');
+    expect(map.scanDate).toBe(scan.date);
+    expect(map.skeletalMuscleKg).toBe(34.9);
+    expect(map.skeletalMuscleMeasured).toBe(true);
+    expect(map.leanBodyMassKg).toBe(60.9); // 70.4 kg - 9.5 kg fat
+
+    expect(map.regions.map((r) => r.id)).toEqual(BODY_SEGMENT_ORDER);
+    const rightArm = map.regions.find((r) => r.id === 'RIGHT_ARM')!;
+    expect(rightArm.leanKg).toBe(3.53);
+    expect(rightArm.pctOfIdeal).toBe(107.8);
+    expect(rightArm.measured).toBe(true);
+    expect(rightArm.status).toBe('IN_RANGE');
+    expect(map.regions.find((r) => r.id === 'TRUNK')!.leanKg).toBe(27.6);
+    expect(map.regions.every((r) => r.status === 'IN_RANGE')).toBe(true);
+    expect(map.regions.reduce((sum, r) => sum + r.shareOfLeanPct, 0)).toBeCloseTo(100, 0);
+
+    expect(map.strongestId).toBe('LEFT_ARM');
+    expect(map.weakestId).toBe('RIGHT_LEG');
+    expect(map.armGapPts).toBeCloseTo(0.8, 5);
+    expect(map.legGapPts).toBeCloseTo(0.5, 5);
+    // (107.8 + 108.6 + 105.6) / 3 - (99.1 + 99.6) / 2
+    expect(map.upperLowerGapPts).toBe(8);
+    expect(map.insight).toContain('upper body leads your legs');
+  });
+
+  it('flags segments outside the typical band and left-right gaps', () => {
+    expect(classifyLeanStatus(84.9, 'ARM')).toBe('BELOW');
+    expect(classifyLeanStatus(85, 'ARM')).toBe('IN_RANGE');
+    expect(classifyLeanStatus(115.1, 'ARM')).toBe('ABOVE');
+    expect(classifyLeanStatus(89.9, 'TRUNK')).toBe('BELOW');
+    expect(classifyLeanStatus(110, 'LEG')).toBe('IN_RANGE');
+    expect(classifyLeanStatus(110.1, 'LEG')).toBe('ABOVE');
+
+    const scan = {
+      ...createSampleInBody770Report(),
+      id: 'uneven',
+      segmental: {
+        rightArmKg: 2.75, rightArmPct: 82,
+        leftArmKg: 3.05, leftArmPct: 91,
+        trunkKg: 26.4, trunkPct: 101,
+        rightLegKg: 10.6, rightLegPct: 116.5,
+        leftLegKg: 10.3, leftLegPct: 113.2,
+      },
+    };
+    const map = analyzeMuscleDistribution({ ...base, latestReport: scan });
+    const status = Object.fromEntries(map.regions.map((r) => [r.id, r.status]));
+    expect(status).toEqual({
+      RIGHT_ARM: 'BELOW',
+      LEFT_ARM: 'IN_RANGE',
+      TRUNK: 'IN_RANGE',
+      RIGHT_LEG: 'ABOVE',
+      LEFT_LEG: 'ABOVE',
+    });
+    expect(map.strongestId).toBe('RIGHT_LEG');
+    expect(map.weakestId).toBe('RIGHT_ARM');
+    expect(map.armGapPts).toBe(9);
+    expect(map.insight).toContain('legs lead your upper body');
+    expect(map.insight).toContain('start single-arm work with the right side');
+  });
+
+  it('estimates the segments from height, weight, sex and body-fat % when there is no scan', () => {
+    const map = analyzeMuscleDistribution(base);
+    expect(map.basis).toBe('ESTIMATE');
+    expect(map.sourceLabel).toBe('Biometric Estimate');
+    expect(map.scanDate).toBe('2026-12-29');
+    expect(map.skeletalMuscleMeasured).toBe(false);
+    expect(map.leanBodyMassKg).toBeCloseTo(61.6, 1); // 78 kg at 21 % fat
+    expect(map.regions.every((r) => !r.measured)).toBe(true);
+    // No measurement to tell segments apart: all sit at the same % of ideal, and none is ranked
+    // or rated against a band (the arm band is wider, so rating would invent a difference)
+    expect(new Set(map.regions.map((r) => r.pctOfIdeal)).size).toBe(1);
+    expect(map.regions.every((r) => r.status === 'ESTIMATED')).toBe(true);
+    const muscular = analyzeMuscleDistribution({ ...base, fallbackWeightKg: 95, fallbackBfPct: 12 });
+    expect(muscular.regions[0].pctOfIdeal).toBeGreaterThan(115);
+    expect(muscular.regions.every((r) => r.status === 'ESTIMATED')).toBe(true);
+    expect(map.strongestId).toBeNull();
+    expect(map.weakestId).toBeNull();
+    expect(map.armGapPts).toBe(0);
+    expect(map.insight).toContain('Estimated');
+
+    // Arms, trunk and legs still split a plausible share of lean mass
+    const kg = Object.fromEntries(map.regions.map((r) => [r.id, r.leanKg]));
+    expect(kg.TRUNK).toBeGreaterThan(kg.RIGHT_LEG * 2);
+    expect(kg.RIGHT_LEG).toBeGreaterThan(kg.RIGHT_ARM * 2);
+    expect(kg.RIGHT_ARM).toBe(kg.LEFT_ARM);
+
+    // More muscle at the same height reads as a higher % of ideal; a female ideal is lighter
+    const heavier = analyzeMuscleDistribution({ ...base, fallbackWeightKg: 90 });
+    expect(heavier.regions[0].pctOfIdeal).toBeGreaterThan(map.regions[0].pctOfIdeal);
+    const female = analyzeMuscleDistribution({ ...base, sex: 'FEMALE' });
+    expect(female.regions[0].pctOfIdeal).toBeGreaterThan(map.regions[0].pctOfIdeal);
+  });
+
+  it('fills in segments a scan left out and says so', () => {
+    const scan = {
+      ...createSampleInBody770Report(),
+      id: 'partial',
+      device: 'DEXA' as const,
+      segmental: { rightArmPct: 104, leftArmKg: 3.4 },
+    };
+    const map = analyzeMuscleDistribution({ ...base, latestReport: scan });
+    expect(map.basis).toBe('SCAN_ESTIMATED');
+    expect(map.sourceLabel).toBe('DEXA Scan');
+    const byId = Object.fromEntries(map.regions.map((r) => [r.id, r]));
+    // Only a % was reported: the kilograms are derived from it
+    expect(byId.RIGHT_ARM.measured).toBe(true);
+    expect(byId.RIGHT_ARM.pctOfIdeal).toBe(104);
+    expect(byId.RIGHT_ARM.leanKg).toBeGreaterThan(2.5);
+    // Only kilograms were reported: the % is derived from them
+    expect(byId.LEFT_ARM.leanKg).toBe(3.4);
+    expect(byId.LEFT_ARM.pctOfIdeal).toBeGreaterThan(90);
+    expect(byId.RIGHT_ARM.status).toBe('IN_RANGE');
+    expect(byId.TRUNK.measured).toBe(false);
+    expect(byId.TRUNK.status).toBe('ESTIMATED');
+    expect(byId.LEFT_LEG.measured).toBe(false);
+
+    const noSegments = analyzeMuscleDistribution({ ...base, latestReport: { ...scan, segmental: undefined } });
+    expect(noSegments.basis).toBe('SCAN_ESTIMATED');
+    expect(noSegments.strongestId).toBeNull();
+    expect(noSegments.insight).toContain('Estimated');
+  });
+
+  it('names scan devices without assuming a model and keeps segments in step with the 3D model', () => {
+    expect(bodyCompSourceLabel(undefined)).toBe('Biometric Estimate');
+    expect(bodyCompSourceLabel({ device: 'INBODY' })).toBe('InBody Scan');
+    expect(bodyCompSourceLabel({ device: 'DEXA' })).toBe('DEXA Scan');
+
+    // Each training group loads exactly one kind of segment, the one the 3D model puts it in
+    const atlasNameOf: Record<string, string> = {
+      CHEST: 'Sternocostal head of pectoralis major muscle',
+      BACK: 'Latissimus dorsi muscle',
+      ABS: 'Rectus abdominis muscle',
+      FRONT_DELTS: 'Clavicular part of deltoid muscle',
+      SIDE_DELTS: 'Acromial part of deltoid muscle',
+      REAR_DELTS: 'Scapular spinal part of deltoid muscle',
+      BICEPS: 'Long head of biceps brachii',
+      TRICEPS: 'Lateral head of triceps brachii',
+      QUADS: 'Vastus lateralis muscle',
+      HAMSTRINGS: 'Long head of biceps femoris',
+      GLUTES: 'Gluteus maximus muscle',
+      CALVES: 'Soleus muscle',
+    };
+    const seen = new Set<string>();
+    for (const id of ['RIGHT_ARM', 'TRUNK', 'RIGHT_LEG'] as const) {
+      const segment = BODY_SEGMENT_ANATOMY[id];
+      for (const group of segment.trainedBy) {
+        expect(mapAnatomyNameToMuscleGroup(atlasNameOf[group])).toBe(group);
+        expect(mapAnatomyNameToBodyRegion(atlasNameOf[group]), group).toBe(segment.region);
+        seen.add(group);
+      }
+    }
+    expect(seen.size).toBe(12);
+    expect(BODY_SEGMENT_ANATOMY.LEFT_ARM.mirror).toBe('RIGHT_ARM');
+    expect(BODY_SEGMENT_ANATOMY.LEFT_LEG.trainedBy).toEqual(BODY_SEGMENT_ANATOMY.RIGHT_LEG.trainedBy);
+    expect(BODY_SEGMENT_ANATOMY.TRUNK.mirror).toBeNull();
+  });
+});
+
 describe('Clinical 3D Z-Anatomy Mesh Mapper', () => {
   it('maps real Z-Anatomy clinical muscle names to fitness muscle groups and hides fascia', () => {
     expect(mapAnatomyNameToMuscleGroup('(Abdominal part of pectoralis major muscle).l')).toBe('CHEST');
@@ -711,6 +887,131 @@ describe('Clinical 3D Z-Anatomy Mesh Mapper', () => {
     expect(isObstructiveConnectiveMesh('Platysma.l')).toBe(true);
     expect(isHeadOrFacialMesh('Sternocleidomastoid muscle.l')).toBe(false);
     expect(isHeadOrFacialMesh('Trapezius muscle.r')).toBe(false);
+  });
+
+  it('keeps look-alike atlas names out of the wrong training group', () => {
+    // "biceps femoris" is a hamstring, not the arm biceps
+    expect(mapAnatomyNameToMuscleGroup('Long head of biceps femoris.r')).toBe('HAMSTRINGS');
+    expect(mapAnatomyNameToMuscleGroup('Short head of biceps femoris.l')).toBe('HAMSTRINGS');
+    expect(mapAnatomyNameToMuscleGroup('Long head of biceps brachii.r')).toBe('BICEPS');
+
+    // "quadratus" muscles are not the quads
+    expect(mapAnatomyNameToMuscleGroup('Quadratus lumborum muscle.l')).toBeNull();
+    expect(mapAnatomyNameToMuscleGroup('Quadratus femoris muscle.r')).toBeNull();
+    expect(mapAnatomyNameToMuscleGroup('Pronator quadratus.r')).toBeNull();
+
+    // Hand and foot muscles share words with thigh adductors and abdominal obliques
+    expect(mapAnatomyNameToMuscleGroup('Oblique head of adductor pollicis.r')).toBeNull();
+    expect(mapAnatomyNameToMuscleGroup('Transverse head of adductor hallucis.l')).toBeNull();
+    expect(mapAnatomyNameToMuscleGroup('Adductor magnus.r')).toBe('QUADS');
+    expect(mapAnatomyNameToMuscleGroup('External abdominal oblique muscle.l')).toBe('ABS');
+    expect(isDistalLimbMuscle('Flexor digitorum longus.r')).toBe(true);
+    expect(isDistalLimbMuscle('Rectus femoris muscle.r')).toBe(false);
+
+    // Tensor fasciae latae is a muscle even though its name contains "fascia"
+    expect(mapAnatomyNameToMuscleGroup('Tensor fasciae latae.r')).toBe('GLUTES');
+    expect(isObstructiveConnectiveMesh('Fascia lata.r')).toBe(true);
+  });
+
+  it('sorts muscles into the arm, trunk and leg segments a body scan reports', () => {
+    // Arm: shoulder cap down to the fingers
+    for (const name of [
+      'Acromial part of deltoid muscle.r',
+      'Scapular spinal part of deltoid muscle.l',
+      'Long head of biceps brachii.r',
+      'Coracobrachialis muscle.l',
+      'Lateral head of triceps brachii.r',
+      'Brachioradialis muscle.r',
+      'Extensor digitorum.r',
+      'Humero-ulnar head of flexor digitorum superficialis.l',
+      'Extensor carpi radialis longus.r',
+      'Palmaris longus muscle.r',
+      'Abductor pollicis brevis.l',
+      'Palmar interossei muscles.r',
+      'Lumbrical muscles of hand.l',
+      'Abductor digiti minimi of hand.r',
+    ]) {
+      expect(mapAnatomyNameToBodyRegion(name), name).toBe('ARM');
+    }
+
+    // Trunk: neck, chest, back, core, and the cuff muscles that sit on the shoulder blade
+    for (const name of [
+      'Sternocostal head of pectoralis major muscle.r',
+      'Latissimus dorsi muscle.l',
+      'Descending part of trapezius muscle.r',
+      'Infraspinatus muscle.r',
+      'Teres minor muscle.l',
+      'Teres major muscle.r',
+      'Supraspinatus muscle.r',
+      'Serratus anterior muscle.l',
+      'Rectus abdominis muscle.r',
+      'External abdominal oblique muscle.l',
+      'Quadratus lumborum muscle.r',
+      'Psoas major.l',
+      'Sternocleidomastoid muscle.r',
+      'Linea alba',
+    ]) {
+      expect(mapAnatomyNameToBodyRegion(name), name).toBe('TRUNK');
+    }
+
+    // Leg: glutes and hip down to the toes
+    for (const name of [
+      'Gluteus maximus muscle.r',
+      'Tensor fasciae latae.l',
+      'Quadratus femoris muscle.r',
+      'Obturator internus.l',
+      'Rectus femoris muscle.r',
+      'Adductor magnus.l',
+      'Gracilis muscle.r',
+      'Long head of biceps femoris.r',
+      'Soleus muscle.l',
+      'Tibialis anterior muscle.r',
+      'Fibularis longus muscle.l',
+      'Extensor digitorum longus.r',
+      'Tendon of extensor digitorum longus.l',
+      'Flexor digitorum brevis.r',
+      'Extensor hallucis longus.l',
+      'Plantar interossei muscles.r',
+      'Plantaris muscle.l',
+      'Quadratus plantae muscle.r',
+      'Lumbrical muscles of foot.l',
+      'Abductor digiti minimi of foot.r',
+      'Calcaneal tendon.l',
+    ]) {
+      expect(mapAnatomyNameToBodyRegion(name), name).toBe('LEG');
+    }
+  });
+
+  it('describes every training group with muscles the 3D model really assigns to it', () => {
+    for (const info of Object.values(MUSCLE_GROUP_ANATOMY)) {
+      expect(info.label.length).toBeGreaterThan(0);
+      expect(info.muscles.length).toBeGreaterThan(0);
+      expect(info.action.length).toBeGreaterThan(0);
+      expect(info.trainedBy.length).toBeGreaterThan(0);
+    }
+    expect(muscleGroupLabel('ABS')).toBe('Core');
+
+    // One representative atlas mesh per muscle named in the tap-to-inspect panel
+    const atlasNames: Record<string, string[]> = {
+      CHEST: ['Clavicular head of pectoralis major muscle.r', 'Pectoralis minor muscle.l'],
+      BACK: ['Latissimus dorsi muscle.r', 'Ascending part of trapezius muscle.l', 'Rhomboid major muscle.r', 'Teres major muscle.r', 'Longissimus thoracis muscle.l', 'Levator scapulae.r'],
+      FRONT_DELTS: ['Clavicular part of deltoid muscle.r'],
+      SIDE_DELTS: ['Acromial part of deltoid muscle.l'],
+      REAR_DELTS: ['Scapular spinal part of deltoid muscle.r', 'Infraspinatus muscle.r', 'Teres minor muscle.l'],
+      BICEPS: ['Short head of biceps brachii.l', 'Brachialis muscle.r', 'Brachioradialis muscle.r', 'Coracobrachialis muscle.l'],
+      TRICEPS: ['Lateral head of triceps brachii.r', 'Anconeus muscle.l'],
+      ABS: ['Rectus abdominis muscle.r', 'Internal abdominal oblique muscle.l', 'Transversus abdominis muscle.r', 'Pyramidalis muscle.r'],
+      QUADS: ['Vastus lateralis muscle.r', 'Vastus intermedius muscle.l', 'Sartorius muscle.r', 'Adductor longus.l'],
+      HAMSTRINGS: ['Semitendinosus muscle.r', 'Semimembranosus muscle.l'],
+      GLUTES: ['Gluteus maximus muscle.r', 'Gluteus minimus muscle.l', 'Piriformis muscle.r'],
+      CALVES: ['Medial head of gastrocnemius.r', 'Soleus muscle.l', 'Tibialis anterior muscle.r', 'Plantaris muscle.l'],
+    };
+    expect(Object.keys(atlasNames).sort()).toEqual(Object.keys(MUSCLE_GROUP_ANATOMY).sort());
+    for (const [group, names] of Object.entries(atlasNames)) {
+      for (const name of names) {
+        expect(mapAnatomyNameToMuscleGroup(name), name).toBe(group);
+      }
+    }
   });
 });
 

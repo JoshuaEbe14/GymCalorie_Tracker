@@ -19,8 +19,8 @@ import {
 import type { EquipmentType, Exercise, InjuryRecord, Sex } from '../domain/types';
 import { ModalDialog } from './ModalDialog';
 
-const LazyAnatomy3D = lazy(() =>
-  import('./ClinicalAnatomy3D').then((m) => ({ default: m.ClinicalAnatomy3D }))
+const LazyMuscleHologram = lazy(() =>
+  import('./MuscleHologram3D').then((m) => ({ default: m.MuscleHologram3D }))
 );
 
 interface ExerciseDemoModalProps {
@@ -72,7 +72,8 @@ const MotionLoopPreview: React.FC<{ pattern: DemoMotionPattern; tempoLabel: stri
           <path
             d="M 55 110 A 62 62 0 0 1 165 110"
             fill="none"
-            stroke="rgba(56, 189, 248, 0.35)"
+            style={{ stroke: 'var(--hud-accent-2)' }}
+            strokeOpacity="0.35"
             strokeWidth="3"
             strokeDasharray="5 5"
           />
@@ -82,7 +83,8 @@ const MotionLoopPreview: React.FC<{ pattern: DemoMotionPattern; tempoLabel: stri
             y1="26"
             x2="110"
             y2="124"
-            stroke="rgba(56, 189, 248, 0.35)"
+            style={{ stroke: 'var(--hud-accent-2)' }}
+            strokeOpacity="0.35"
             strokeWidth="3"
             strokeDasharray="5 5"
           />
@@ -92,25 +94,26 @@ const MotionLoopPreview: React.FC<{ pattern: DemoMotionPattern; tempoLabel: stri
             y1="75"
             x2="176"
             y2="75"
-            stroke="rgba(56, 189, 248, 0.35)"
+            style={{ stroke: 'var(--hud-accent-2)' }}
+            strokeOpacity="0.35"
             strokeWidth="3"
             strokeDasharray="5 5"
           />
         )}
 
         {/* Anchor joint */}
-        <circle cx="110" cy={isArc ? 112 : 75} r="6" fill="#38bdf8" opacity="0.6" />
+        <circle cx="110" cy={isArc ? 112 : 75} r="6" style={{ fill: 'var(--hud-accent-2)' }} opacity="0.6" />
 
         {/* Moving resistance load / bar path */}
-        <g className={motionClass}>
-          <rect x="86" y="65" width="48" height="20" rx="10" fill="#22f39b" opacity="0.22" />
-          <line x1="92" y1="75" x2="128" y2="75" stroke="#22f39b" strokeWidth="4" strokeLinecap="round" />
-          <circle cx="92" cy="75" r="5.5" fill="#22f39b" />
-          <circle cx="128" cy="75" r="5.5" fill="#22f39b" />
+        <g className={motionClass} style={{ fill: 'var(--hud-accent)', stroke: 'var(--hud-accent)' }}>
+          <rect x="86" y="65" width="48" height="20" rx="10" stroke="none" opacity="0.22" />
+          <line x1="92" y1="75" x2="128" y2="75" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="92" cy="75" r="5.5" stroke="none" />
+          <circle cx="128" cy="75" r="5.5" stroke="none" />
         </g>
 
         {/* Bottom stretch & peak labels */}
-        <text x="110" y="142" textAnchor="middle" fontSize="9.5" fill="#94a3b8" fontWeight="600">
+        <text x="110" y="142" textAnchor="middle" fontSize="9.5" style={{ fill: 'var(--hud-muted)' }} fontWeight="600">
           {tempoLabel}
         </text>
       </svg>
@@ -235,15 +238,15 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
           style={{
             padding: '0.75rem',
             borderRadius: 14,
-            background: '#08101d',
-            border: '1px solid rgba(56, 189, 248, 0.25)',
-            color: '#f8fafc',
+            background: 'var(--hud-bg)',
+            border: '1px solid var(--hud-border)',
+            color: 'var(--hud-text)',
             gap: '0.55rem',
           }}
         >
           <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
             <div className="row" style={{ gap: '0.4rem' }}>
-              <Play size={14} color="#22f39b" aria-hidden="true" />
+              <Play size={14} style={{ color: 'var(--hud-accent)' }} aria-hidden="true" />
               <strong style={{ fontSize: '0.88rem' }}>Looping Movement Demo</strong>
             </div>
             <div className="row-wrap" style={{ gap: '0.35rem' }}>
@@ -278,13 +281,13 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
               loop
               muted
               playsInline
-              style={{ width: '100%', maxHeight: 200, borderRadius: 10, background: '#020617' }}
+              style={{ width: '100%', maxHeight: 200, borderRadius: 10, background: 'var(--hud-stage)' }}
             />
           ) : (
             <MotionLoopPreview pattern={guide.motionPattern} tempoLabel={guide.tempoLabel} />
           )}
 
-          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+          <div style={{ fontSize: '0.72rem', color: 'var(--hud-muted)' }}>
             Licensed clip slot (<code>{guide.provider.toLowerCase()}/{guide.providerSlug}</code>) — cached
             on-device for low-signal gyms. Verify commercial license before launch; clips are never
             pulled from YouTube.
@@ -332,57 +335,56 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
           </section>
         </div>
 
-        {/* PART 3: Static 3D Muscle Highlight (Existing Z-Anatomy Model) */}
+        {/* PART 3: Static 3D Muscle Highlight (display-only anatomical hologram model) */}
         <section
           className="stack"
           style={{
             padding: '0.75rem',
             borderRadius: 14,
-            background: '#08101d',
-            border: '1px solid rgba(34, 243, 155, 0.25)',
-            color: '#f8fafc',
+            background: 'var(--hud-bg)',
+            border: '1px solid color-mix(in srgb, var(--hud-accent) 25%, transparent)',
+            color: 'var(--hud-text)',
             gap: '0.45rem',
           }}
         >
           <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
             <div className="row" style={{ gap: '0.35rem' }}>
-              <Sparkles size={14} color="#22f39b" aria-hidden="true" />
+              <Sparkles size={14} style={{ color: 'var(--hud-accent)' }} aria-hidden="true" />
               <strong style={{ fontSize: '0.88rem' }}>Muscles Worked (Static 3D Highlight)</strong>
             </div>
-            <div className="row-wrap" style={{ gap: '0.5rem', fontSize: '0.72rem', color: '#cbd5e1' }}>
+            <div className="row-wrap" style={{ gap: '0.5rem', fontSize: '0.72rem', color: 'var(--hud-text-soft)' }}>
               <span className="row" style={{ gap: '0.28rem' }}>
-                <span className="legend-dot" style={{ background: '#22f39b' }} />
+                <span className="legend-dot" style={{ background: 'var(--hud-accent)' }} />
                 Primary: {exercise.primaryMuscles.map((m) => m.replace(/_/g, ' ')).join(', ')}
               </span>
               {exercise.secondaryMuscles.length > 0 && (
                 <span className="row" style={{ gap: '0.28rem' }}>
-                  <span className="legend-dot" style={{ background: '#38bdf8' }} />
+                  <span className="legend-dot" style={{ background: 'var(--hud-accent-2)' }} />
                   Secondary: {exercise.secondaryMuscles.map((m) => m.replace(/_/g, ' ')).join(', ')}
                 </span>
               )}
             </div>
           </div>
 
-          <div style={{ fontSize: '0.73rem', color: '#94a3b8' }}>
+          <div style={{ fontSize: '0.73rem', color: 'var(--hud-muted)' }}>
             Static highlight by design — muscles stay active across the whole rep rather than
             switching on/off by phase.
           </div>
 
           <Suspense
             fallback={
-              <div style={{ height: 240, display: 'grid', placeItems: 'center', color: '#94a3b8', fontSize: '0.82rem' }}>
+              <div style={{ height: 240, display: 'grid', placeItems: 'center', color: 'var(--hud-muted)', fontSize: '0.82rem' }}>
                 Loading 3D Muscle Highlight…
               </div>
             }
           >
-            <LazyAnatomy3D
-              mode="MUSCLE"
+            <LazyMuscleHologram
               sex={sex}
               primaryMuscles={exercise.primaryMuscles}
               secondaryMuscles={exercise.secondaryMuscles}
               focusArea={exercise.primaryMuscles[0] ?? null}
-              shellOpacity={0.32}
               heightPx={240}
+              interactive={false}
             />
           </Suspense>
         </section>

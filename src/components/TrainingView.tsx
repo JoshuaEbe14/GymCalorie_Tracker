@@ -548,7 +548,7 @@ export const TrainingView: React.FC = () => {
                     injuryInfo.flagged
                       ? 'var(--warm)'
                       : focusedExerciseId === ex.id
-                        ? '#22f39b'
+                        ? 'var(--brand)'
                         : 'var(--border)',
                 }}
               >
@@ -594,7 +594,7 @@ export const TrainingView: React.FC = () => {
                     </div>
                     <div className="row-wrap" style={{ marginTop: '0.25rem' }}>
                       {ex.primaryMuscles.map((m) => (
-                        <span key={m} className="badge badge-success">
+                        <span key={m} className="badge badge-brand">
                           {m.replace(/_/g, ' ')}
                         </span>
                       ))}
@@ -604,7 +604,7 @@ export const TrainingView: React.FC = () => {
                         </span>
                       ))}
                       {pe.prescription.pct1RM && pe.prescription.oneRepMaxKg && (
-                        <span className="badge badge-brand tabular">
+                        <span className="badge tabular">
                           {pe.prescription.pct1RM}% of {pe.prescription.oneRepMaxKg}kg 1RM
                         </span>
                       )}
@@ -869,7 +869,7 @@ export const TrainingView: React.FC = () => {
 
                   <div className="row-wrap" style={{ gap: '0.3rem' }}>
                     {ex.primaryMuscles.map((m) => (
-                      <span key={m} className="badge badge-success">
+                      <span key={m} className="badge badge-brand">
                         {m.replace(/_/g, ' ')}
                       </span>
                     ))}

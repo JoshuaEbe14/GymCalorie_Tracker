@@ -1,3 +1,4 @@
+import { bodyCompSourceLabel } from './bodyComposition';
 import type { BodyCompReport, FoodLogEntry, Sex } from './types';
 
 export interface ProteinCategoryBreakdown {
@@ -283,7 +284,7 @@ export function analyzeBodyFatStorage(params: {
       : `Visceral fat (${vfa} cm²) is worth prioritizing — a steady 10–15% calorie deficit, high fiber (14g/1,000 kcal), and 2–3 weekly cardio sessions reduce visceral fat first.`;
 
   return {
-    sourceLabel: latestReport ? `${latestReport.device} 770 Scan` : 'Biometric Estimate',
+    sourceLabel: bodyCompSourceLabel(latestReport),
     scanDate: latestReport?.date ?? todayIso,
     totalFatMassKg,
     bodyFatPct,

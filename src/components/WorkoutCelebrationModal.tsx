@@ -58,7 +58,7 @@ export const WorkoutCelebrationModal: React.FC<WorkoutCelebrationModalProps> = (
               display: 'grid',
               placeItems: 'center',
               fontSize: '3.2rem',
-              boxShadow: '0 10px 28px rgba(37, 99, 235, 0.16)',
+              boxShadow: '0 10px 28px var(--brand-glow)',
             }}
             aria-hidden="true"
           >

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import {
   Activity,
   Download,
@@ -24,6 +24,7 @@ import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { TrainingView } from './components/TrainingView';
 import { WhyDrawer } from './components/WhyDrawer';
+import { SectionThemeContext, sectionThemeForTab } from './components/sectionTheme';
 import { AppProvider, useApp } from './services/appStore';
 
 type TabKey = 'dashboard' | 'nutrition' | 'training' | 'reports' | 'progress' | 'coach' | 'settings';
@@ -86,6 +87,30 @@ const AppShell: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  // Each tab has its own colour theme (see styles/tokens.css). Set before paint so a tab never
+  // flashes in the previous tab's colours.
+  const section = state.profile.onboardingComplete ? sectionThemeForTab(activeTab) : 'core';
+  useLayoutEffect(() => {
+    document.documentElement.setAttribute('data-section', section);
+  }, [section]);
+
+  // Keep the browser / status-bar colour in step with the page background
+  useEffect(() => {
+    const sync = () => {
+      const meta = document.querySelector('meta[name="theme-color"]');
+      const background = getComputedStyle(document.body).backgroundColor;
+      if (meta && background) meta.setAttribute('content', background);
+    };
+    // One frame later, so the theme attribute set by the store's own effect is already applied
+    const frame = requestAnimationFrame(sync);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', sync);
+    return () => {
+      cancelAnimationFrame(frame);
+      mq.removeEventListener('change', sync);
+    };
+  }, [section, state.themeOverride]);
+
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
@@ -138,7 +163,7 @@ const AppShell: React.FC = () => {
 
   return (
     <div className="app-shell">
-      {/* Kinora-Inspired Grouped Desktop / Tablet Sidebar */}
+      {/* Grouped desktop / tablet sidebar */}
       <aside className="sidebar" aria-label="Primary navigation">
         <div className="topbar-brand" style={{ padding: '0.25rem 0.65rem 0.75rem' }}>
           <div className="brand-mark">EF</div>
@@ -225,7 +250,7 @@ const AppShell: React.FC = () => {
               className="btn btn-ghost btn-sm"
               onClick={toggleLightDark}
               aria-label={isDarkActive ? 'Switch to light theme' : 'Switch to dark theme'}
-              title={isDarkActive ? 'Switch to Light Mode' : 'Switch to Kinora Dark Mode'}
+              title={isDarkActive ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
               {isDarkActive ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
@@ -236,19 +261,21 @@ const AppShell: React.FC = () => {
         </header>
 
         <main className="content-container">
-          <ErrorBoundary key={activeTab} title="Page failed to load">
-            {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
-            {activeTab === 'nutrition' && <NutritionView />}
-            {activeTab === 'training' && <TrainingView />}
-            {activeTab === 'reports' && <ReportsView />}
-            {activeTab === 'progress' && <ProgressView />}
-            {activeTab === 'coach' && <CoachView />}
-            {activeTab === 'settings' && <SettingsView />}
-          </ErrorBoundary>
+          <SectionThemeContext.Provider value={section}>
+            <ErrorBoundary key={activeTab} title="Page failed to load">
+              {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
+              {activeTab === 'nutrition' && <NutritionView />}
+              {activeTab === 'training' && <TrainingView />}
+              {activeTab === 'reports' && <ReportsView />}
+              {activeTab === 'progress' && <ProgressView />}
+              {activeTab === 'coach' && <CoachView />}
+              {activeTab === 'settings' && <SettingsView />}
+            </ErrorBoundary>
+          </SectionThemeContext.Provider>
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar with Kinora Lime Active Bar */}
+      {/* Mobile bottom tab bar */}
       <nav className="bottom-nav" aria-label="Mobile navigation">
         {mobileNavItems.map(({ key, label, icon: Icon }) => (
           <button

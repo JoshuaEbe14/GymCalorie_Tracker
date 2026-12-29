@@ -11,11 +11,11 @@ const config: CapacitorConfig = {
   ios: {
     contentInset: 'automatic',
     preferredContentMode: 'mobile',
-    backgroundColor: '#0f172a',
+    backgroundColor: '#050b1a',
   },
   android: {
     allowMixedContent: false,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#050b1a',
   },
   plugins: {
     StatusBar: {
@@ -28,7 +28,7 @@ const config: CapacitorConfig = {
     },
     LocalNotifications: {
       smallIcon: 'ic_stat_evidfit',
-      iconColor: '#0d9488',
+      iconColor: '#89cff0',
     },
   },
 };
