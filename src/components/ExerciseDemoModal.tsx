@@ -16,8 +16,7 @@ import {
   getInjuryWarningForExercise,
   type DemoMotionPattern,
 } from '../domain/exerciseDemos';
-import type { EquipmentType, Exercise, InjuryRecord, MuscleGroup, Sex } from '../domain/types';
-import type { CameraPreset } from './ClinicalAnatomy3D';
+import type { EquipmentType, Exercise, InjuryRecord, Sex } from '../domain/types';
 import { ModalDialog } from './ModalDialog';
 
 const LazyAnatomy3D = lazy(() =>
@@ -32,8 +31,6 @@ interface ExerciseDemoModalProps {
   onSwapExercise: (oldId: string, newId: string, scope: 'THIS_SESSION_ONLY' | 'PERMANENT') => void;
   onClose: () => void;
 }
-
-const BACK_ONLY_MUSCLES: MuscleGroup[] = ['BACK', 'REAR_DELTS', 'TRICEPS', 'GLUTES', 'HAMSTRINGS', 'CALVES'];
 
 /**
  * Clean looping biomechanical motion preview used when no commercial MuscleWiki / ExerciseDB
@@ -153,9 +150,6 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
   }
 
   const injuryCheck = getInjuryWarningForExercise(exercise, injuries, availableEquipment);
-  const backHits = exercise.primaryMuscles.filter((m) => BACK_ONLY_MUSCLES.includes(m)).length;
-  const initialPreset: CameraPreset =
-    backHits > exercise.primaryMuscles.length - backHits ? 'BACK' : 'FRONT';
 
   const handleCacheClip = async () => {
     if (!guide.licensedClipUrl) return;
@@ -384,12 +378,11 @@ export const ExerciseDemoModal: React.FC<ExerciseDemoModalProps> = ({
             <LazyAnatomy3D
               mode="MUSCLE"
               sex={sex}
-              visualStyle="XRAY"
               primaryMuscles={exercise.primaryMuscles}
               secondaryMuscles={exercise.secondaryMuscles}
+              focusArea={exercise.primaryMuscles[0] ?? null}
               shellOpacity={0.32}
               heightPx={240}
-              initialPreset={initialPreset}
             />
           </Suspense>
         </section>

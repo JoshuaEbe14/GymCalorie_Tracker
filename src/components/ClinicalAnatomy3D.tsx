@@ -1,39 +1,45 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { Layers, RotateCcw, Sparkles } from 'lucide-react';
-import {
-  classifyVisceralMesh,
-  formatClinicalAnatomyLabel,
-  isHeadOrFacialMesh,
-  isObstructiveConnectiveMesh,
-  mapAnatomyNameToMuscleGroup,
-  resolveAnatomyModelSpec,
-} from '../domain/anatomyMapper';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { Maximize2, Sparkles } from 'lucide-react';
 import type { BodyFatDistributionRegion } from '../domain/nutritionQuality';
 import type { MuscleGroup, Sex } from '../domain/types';
 import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
 export type CameraPreset = 'FRONT' | 'BACK' | 'LEFT' | 'RIGHT' | 'UPPER' | 'LOWER';
-export type AnatomyVisualStyle = 'HOLOGRAM' | 'XRAY';
+export type AnatomyFocusArea = MuscleGroup | BodyFatDistributionRegion['id'] | null;
 
 interface ClinicalAnatomy3DProps {
   mode: 'MUSCLE' | 'FAT';
   sex?: Sex;
   primaryMuscles?: MuscleGroup[];
   secondaryMuscles?: MuscleGroup[];
-  selectedFatRegion?: BodyFatDistributionRegion['id'];
+  selectedFatRegion?: BodyFatDistributionRegion['id'] | null;
+  focusArea?: AnatomyFocusArea;
   visceralFatAreaCm2?: number;
   shellOpacity?: number;
-  visualStyle?: AnatomyVisualStyle;
   heightPx?: number;
   initialPreset?: CameraPreset;
+  onZoomOut?: () => void;
   onSelectStructure?: (info: { clinicalName: string; muscleGroup: MuscleGroup | null }) => void;
 }
 
-// Maps each InBody fat-storage region to the anatomical muscle/body zones underneath
+const ALL_MUSCLES: MuscleGroup[] = [
+  'CHEST',
+  'BACK',
+  'FRONT_DELTS',
+  'SIDE_DELTS',
+  'REAR_DELTS',
+  'BICEPS',
+  'TRICEPS',
+  'QUADS',
+  'HAMSTRINGS',
+  'GLUTES',
+  'CALVES',
+  'ABS',
+];
+
 const FAT_REGION_TO_MUSCLES: Record<BodyFatDistributionRegion['id'], MuscleGroup[]> = {
   VISCERAL: [],
   TRUNK_SUBQ: ['ABS', 'CHEST', 'BACK'],
@@ -41,295 +47,199 @@ const FAT_REGION_TO_MUSCLES: Record<BodyFatDistributionRegion['id'], MuscleGroup
   UPPER_SUBQ: ['BICEPS', 'TRICEPS', 'FRONT_DELTS', 'SIDE_DELTS', 'REAR_DELTS'],
 };
 
-let sharedLoader: GLTFLoader | null = null;
-function getSharedGltfLoader(): GLTFLoader {
-  if (sharedLoader) return sharedLoader;
-  const loader = new GLTFLoader();
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('/draco/');
-  draco.setWorkerLimit(2);
-  draco.preload();
-  loader.setDRACOLoader(draco);
-  sharedLoader = loader;
-  return loader;
+interface CylindricalCameraTarget {
+  /** Azimuth in radians: 0 = front (+Z), +PI/2 = right (+X), PI = back (-Z) */
+  azimuth: number;
+  /** Distance from lookAt point */
+  radius: number;
+  /** Camera vertical Y in normalized scene space (-0.9 feet .. +0.9 head) */
+  camY: number;
+  /** LookAt target [x, y, z] */
+  target: [number, number, number];
 }
 
-interface CachedGltfAsset {
-  scene: THREE.Group;
-  animations: THREE.AnimationClip[];
-}
+const FULL_BODY_CAMERA: CylindricalCameraTarget = {
+  azimuth: 0.28,
+  radius: 2.55,
+  camY: 0.14,
+  target: [0, 0.02, 0],
+};
 
-const glbCache = new Map<string, Promise<CachedGltfAsset>>();
+const AREA_CAMERA_TARGETS: Record<Exclude<AnatomyFocusArea, null>, CylindricalCameraTarget> = {
+  CHEST: { azimuth: 0.18, radius: 1.05, camY: 0.44, target: [0, 0.40, 0.04] },
+  BACK: { azimuth: Math.PI - 0.18, radius: 1.15, camY: 0.42, target: [0, 0.36, -0.04] },
+  FRONT_DELTS: { azimuth: 0.35, radius: 1.02, camY: 0.54, target: [0.06, 0.49, 0.02] },
+  SIDE_DELTS: { azimuth: 0.62, radius: 1.04, camY: 0.54, target: [0.08, 0.49, 0.0] },
+  REAR_DELTS: { azimuth: Math.PI - 0.35, radius: 1.06, camY: 0.54, target: [0, 0.49, -0.02] },
+  BICEPS: { azimuth: 0.52, radius: 1.02, camY: 0.34, target: [0.14, 0.31, 0.03] },
+  TRICEPS: { azimuth: Math.PI + 0.45, radius: 1.05, camY: 0.34, target: [0.14, 0.31, -0.03] },
+  ABS: { azimuth: 0.16, radius: 1.06, camY: 0.20, target: [0, 0.18, 0.04] },
+  GLUTES: { azimuth: Math.PI - 0.24, radius: 1.08, camY: 0.02, target: [0, -0.02, -0.04] },
+  QUADS: { azimuth: 0.24, radius: 1.24, camY: -0.22, target: [0, -0.26, 0.03] },
+  HAMSTRINGS: { azimuth: Math.PI - 0.24, radius: 1.24, camY: -0.24, target: [0, -0.28, -0.03] },
+  CALVES: { azimuth: Math.PI - 0.22, radius: 1.12, camY: -0.56, target: [0, -0.60, -0.02] },
+  VISCERAL: { azimuth: 0.22, radius: 1.10, camY: 0.18, target: [0, 0.16, 0.02] },
+  TRUNK_SUBQ: { azimuth: 0.24, radius: 1.18, camY: 0.24, target: [0, 0.22, 0.02] },
+  LOWER_SUBQ: { azimuth: 0.32, radius: 1.32, camY: -0.18, target: [0, -0.20, 0.0] },
+  UPPER_SUBQ: { azimuth: 0.48, radius: 1.16, camY: 0.38, target: [0.06, 0.36, 0.02] },
+};
 
-function loadCachedGlb(url: string): Promise<CachedGltfAsset> {
-  const existing = glbCache.get(url);
-  if (existing) {
-    return existing.then((a) => ({ scene: a.scene.clone(true), animations: a.animations }));
-  }
-  const loader = getSharedGltfLoader();
-  const p = new Promise<CachedGltfAsset>((resolve, reject) => {
-    loader.load(
-      url,
-      (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations ?? [] }),
-      undefined,
-      (err) => {
-        glbCache.delete(url);
-        reject(err);
-      }
-    );
-  });
-  glbCache.set(url, p);
-  return p.then((a) => ({ scene: a.scene.clone(true), animations: a.animations }));
-}
-
-/**
- * View-space Fresnel Outer Contour Shader — uses `normalMatrix` + `DoubleSide`
- * so both left (negative-scaled) and right meshes inflate outward uniformly.
- */
-function createFresnelShellMaterial(
-  glowColorHex: number,
-  rimStrength = 0.5,
-  worldInflate = 0.007
-): THREE.ShaderMaterial {
-  const col = new THREE.Color(glowColorHex);
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: col },
-      uRimStrength: { value: rimStrength },
-      uWorldInflate: { value: worldInflate },
-    },
-    vertexShader: `
-      uniform float uWorldInflate;
-      varying vec3 vNormalView;
-      varying vec3 vViewDir;
-      void main() {
-        vec3 viewN = normalize(normalMatrix * normal);
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        mvPos.xyz += viewN * uWorldInflate;
-        vNormalView = viewN;
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uRimStrength;
-      varying vec3 vNormalView;
-      varying vec3 vViewDir;
-      void main() {
-        float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-        float fresnel = pow(1.0 - ndotv, 2.7);
-        float alpha = clamp(fresnel * uRimStrength, 0.0, 0.65);
-        gl_FragColor = vec4(uColor * (0.75 + fresnel * 0.85), alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  });
+function gaussian(val: number, center: number, width: number): number {
+  const d = (val - center) / width;
+  return Math.exp(-d * d);
 }
 
 /**
- * Builds a realistic, non-skull holographic human mannequin head from the bundled
- * 3D-scanned `head_mannequin.glb` (Lee Perry-Smith scan, CC BY 3.0).
- * Returns references to both the main head mesh and Fresnel rim mesh so their colors
- * and opacity stay 100% identical to the rest of the body across Hologram, X-Ray & Fat modes.
+ * Computes soft, feathered anatomical highlight weights (0..1) on the smooth athletic
+ * mannequin's rest-pose coordinates (height 0..1.81m, arms along +/-X, front = +Z, back = -Z).
  */
-function buildRealMannequinHead(
-  headScene: THREE.Group,
-  headCenter: THREE.Vector3,
-  targetHeadHeight: number,
-  sex: Sex,
-  sharedRimMat: THREE.ShaderMaterial
-): { group: THREE.Group; headMesh: THREE.Mesh | null; rimMesh: THREE.Mesh | null } {
-  const isFemale = sex === 'FEMALE';
-  const group = new THREE.Group();
-  group.name = 'Realistic Human Mannequin Head';
-
-  let srcMesh: THREE.Mesh | null = null;
-  headScene.traverse((obj) => {
-    if (!srcMesh && obj instanceof THREE.Mesh && obj.geometry) {
-      srcMesh = obj;
+function computeVertexMuscleWeight(muscle: MuscleGroup, x: number, y: number, z: number): number {
+  const ax = Math.abs(x);
+  switch (muscle) {
+    case 'CHEST': {
+      if (z < 0.015 || ax > 0.22) return 0;
+      const wY = gaussian(y, 1.34, 0.095);
+      const wX = gaussian(ax, 0.085, 0.085);
+      const wZ = Math.min(1, Math.max(0, (z - 0.02) / 0.06));
+      return wY * wX * wZ;
     }
-  });
-  if (!srcMesh) return { group, headMesh: null, rimMesh: null };
-
-  const baseGeom = (srcMesh as THREE.Mesh).geometry.clone();
-  const posAttr = baseGeom.attributes.position;
-  const idxAttr = baseGeom.index;
-
-  // Clip out the shoulder/collar bust triangles below mid-neck (y < -1.15)
-  const NECK_CUT_Y = -1.15;
-  if (idxAttr && posAttr) {
-    const kept: number[] = [];
-    for (let i = 0; i < idxAttr.count; i += 3) {
-      const a = idxAttr.getX(i);
-      const b = idxAttr.getX(i + 1);
-      const c = idxAttr.getX(i + 2);
-      if (
-        posAttr.getY(a) >= NECK_CUT_Y &&
-        posAttr.getY(b) >= NECK_CUT_Y &&
-        posAttr.getY(c) >= NECK_CUT_Y
-      ) {
-        kept.push(a, b, c);
-      }
+    case 'BACK': {
+      if (z > 0.005 || ax > 0.24) return 0;
+      const wLats = gaussian(y, 1.30, 0.145) * gaussian(ax, 0.08, 0.12);
+      const wTraps = gaussian(y, 1.46, 0.065) * gaussian(ax, 0.05, 0.09);
+      const wZ = Math.min(1, Math.max(0, (-z - 0.01) / 0.055));
+      return Math.min(1, (wLats + wTraps * 0.85) * wZ);
     }
-    baseGeom.setIndex(kept);
-  }
-
-  // Gently soften jawline/width when rendering the female profile
-  if (isFemale && posAttr) {
-    for (let i = 0; i < posAttr.count; i += 1) {
-      let x = posAttr.getX(i);
-      const y = posAttr.getY(i);
-      const z = posAttr.getZ(i);
-      const jawFactor = y < 0.7 ? Math.max(0, Math.min(1, (0.7 - y) / 1.85)) : 0;
-      x *= 0.94 - jawFactor * 0.06;
-      posAttr.setXYZ(i, x, y, z * 0.96);
+    case 'ABS': {
+      if (z < 0.015 || ax > 0.18) return 0;
+      const wY = gaussian(y, 1.11, 0.115);
+      const wX = gaussian(ax, 0.0, 0.11);
+      const wZ = Math.min(1, Math.max(0, (z - 0.02) / 0.055));
+      return wY * wX * wZ;
     }
-    posAttr.needsUpdate = true;
+    case 'FRONT_DELTS': {
+      if (z < 0.005 || ax < 0.14 || ax > 0.34) return 0;
+      return gaussian(y, 1.43, 0.07) * gaussian(ax, 0.22, 0.065) * Math.min(1, (z - 0.005) / 0.05);
+    }
+    case 'SIDE_DELTS': {
+      if (ax < 0.16 || ax > 0.35) return 0;
+      return gaussian(y, 1.44, 0.068) * gaussian(ax, 0.24, 0.065) * gaussian(z, 0.0, 0.075);
+    }
+    case 'REAR_DELTS': {
+      if (z > -0.005 || ax < 0.14 || ax > 0.34) return 0;
+      return gaussian(y, 1.43, 0.07) * gaussian(ax, 0.22, 0.065) * Math.min(1, (-z - 0.005) / 0.05);
+    }
+    case 'BICEPS': {
+      if (ax < 0.25 || ax > 0.62) return 0;
+      const wArm = gaussian(ax, 0.39, 0.11) * gaussian(y, 1.41, 0.085);
+      const wFront = Math.min(1, Math.max(0, (z + 0.03) / 0.075));
+      return wArm * wFront;
+    }
+    case 'TRICEPS': {
+      if (ax < 0.25 || ax > 0.56) return 0;
+      const wArm = gaussian(ax, 0.38, 0.10) * gaussian(y, 1.39, 0.085);
+      const wBack = Math.min(1, Math.max(0, (-z + 0.02) / 0.07));
+      return wArm * wBack;
+    }
+    case 'GLUTES': {
+      if (z > -0.005 || ax > 0.22) return 0;
+      return gaussian(y, 0.91, 0.105) * gaussian(ax, 0.085, 0.095) * Math.min(1, (-z - 0.005) / 0.06);
+    }
+    case 'QUADS': {
+      if (z < -0.005 || ax > 0.21) return 0;
+      return gaussian(y, 0.70, 0.155) * gaussian(ax, 0.095, 0.08) * Math.min(1, (z + 0.005) / 0.06);
+    }
+    case 'HAMSTRINGS': {
+      if (z > 0.005 || ax > 0.21) return 0;
+      return gaussian(y, 0.68, 0.14) * gaussian(ax, 0.095, 0.08) * Math.min(1, (-z + 0.005) / 0.06);
+    }
+    case 'CALVES': {
+      if (y > 0.52 || y < 0.10 || ax > 0.18) return 0;
+      return gaussian(y, 0.33, 0.11) * gaussian(ax, 0.09, 0.075) * Math.min(1, Math.max(0.25, (-z + 0.03) / 0.08));
+    }
   }
-
-  baseGeom.computeVertexNormals();
-  baseGeom.computeBoundingBox();
-  const hBox = baseGeom.boundingBox ?? new THREE.Box3();
-  const hSize = new THREE.Vector3();
-  const hCenter = new THREE.Vector3();
-  hBox.getSize(hSize);
-  hBox.getCenter(hCenter);
-
-  // Center geometry at origin so scaling & placement are exact
-  baseGeom.translate(-hCenter.x, -hCenter.y, -hCenter.z);
-
-  // Initial material matches the exact unselected body color (synced dynamically in useEffect)
-  const mannequinMat = new THREE.MeshStandardMaterial({
-    color: 0x151c29,
-    emissive: 0x070d18,
-    emissiveIntensity: 0.22,
-    roughness: 0.5,
-    metalness: 0.14,
-  });
-  const headMesh = new THREE.Mesh(baseGeom, mannequinMat);
-  headMesh.raycast = () => undefined;
-
-  // Shares the EXACT same world-space Fresnel shell shader as the body for seamless consistency
-  const rimMesh = new THREE.Mesh(baseGeom, sharedRimMat);
-  rimMesh.raycast = () => undefined;
-
-  group.add(headMesh);
-  group.add(rimMesh);
-
-  const headScale = Math.max(0.01, targetHeadHeight / Math.max(0.001, hSize.y));
-  group.scale.setScalar(headScale);
-  group.position.copy(headCenter);
-  return { group, headMesh, rimMesh };
 }
 
 /**
- * View-space Additive Neon Aura Material using `normalMatrix` + `DoubleSide` so BOTH
- * left (.l mirrored) and right (.r) highlighted muscles glow evenly with zero artifacts.
+ * Smoothly adjusts the mannequin rest geometry for authentic Female proportions
+ * (slimmer shoulders & waist, subtly fuller hip contour, slightly sleeker stature).
  */
-function createMuscleGlowAuraMaterial(colorHex: number, worldInflate = 0.0065): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(colorHex) },
-      uWorldInflate: { value: worldInflate },
-    },
-    vertexShader: `
-      uniform float uWorldInflate;
-      varying vec3 vNormalView;
-      varying vec3 vViewDir;
-      void main() {
-        vec3 viewN = normalize(normalMatrix * normal);
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        mvPos.xyz += viewN * uWorldInflate;
-        vNormalView = viewN;
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      varying vec3 vNormalView;
-      varying vec3 vViewDir;
-      void main() {
-        float fresnel = pow(1.0 - abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.45);
-        float alpha = clamp(0.14 + fresnel * 0.48, 0.0, 0.62);
-        gl_FragColor = vec4(uColor * 1.1, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  });
-}
-
-/**
- * Applies smooth, anatomically calibrated female body proportions (narrower biacromial
- * shoulder breadth, narrower waist, proportionally wider pelvis/hips, slightly sleeker stature)
- * to a cloned mesh when using the open-source fallback GLB (until a purchased female GLB is dropped
- * into `/public/models/female/muscular.glb`).
- */
-function applyFemaleAnatomicalMorph(root: THREE.Group): void {
-  root.updateMatrixWorld(true);
-  const fullBox = new THREE.Box3().setFromObject(root);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  fullBox.getSize(size);
-  fullBox.getCenter(center);
-
-  // Detect vertical axis (Z-Anatomy GLB is sometimes Z-up before rotation)
-  const zUp = size.z > size.y * 1.2;
-  const minH = zUp ? fullBox.min.z : fullBox.min.y;
-  const spanH = Math.max(0.001, zUp ? size.z : size.y);
-
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const v = new THREE.Vector3();
-
+function applyFemaleMannequinProportions(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-    // Clone geometry so cached male asset is never mutated
     const geom = obj.geometry.clone();
     const pos = geom.attributes.position;
     if (!pos) return;
-
-    const toRoot = new THREE.Matrix4().multiplyMatrices(invRoot, obj.matrixWorld);
-    const fromRoot = new THREE.Matrix4().copy(toRoot).invert();
-
     for (let i = 0; i < pos.count; i += 1) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(toRoot);
-      const hVal = zUp ? v.z : v.y;
-      const t = Math.max(0, Math.min(1, (hVal - minH) / spanH)); // 0=feet, 1=head
+      let x = pos.getX(i);
+      const y = pos.getY(i);
+      let z = pos.getZ(i);
+      const shoulderBand = gaussian(y, 1.44, 0.14);
+      const waistBand = gaussian(y, 1.12, 0.10);
+      const hipBand = gaussian(y, 0.92, 0.11);
+      const chestBand = gaussian(y, 1.33, 0.08);
+      const isTorso = Math.abs(x) < 0.24;
 
-      // Smooth Gaussian height-band curves for authentic female skeletal/muscular contour
-      const shoulderBand = Math.exp(-Math.pow((t - 0.79) / 0.11, 2));
-      const waistBand = Math.exp(-Math.pow((t - 0.61) / 0.08, 2));
-      const hipBand = Math.exp(-Math.pow((t - 0.49) / 0.09, 2));
-      const chestBand = Math.exp(-Math.pow((t - 0.71) / 0.07, 2));
-
-      const scaleX = 0.94 - 0.11 * shoulderBand - 0.12 * waistBand + 0.14 * hipBand;
-      const scaleDepth = 0.94 - 0.06 * shoulderBand - 0.08 * waistBand + 0.09 * hipBand + 0.05 * chestBand;
-
-      v.x = center.x + (v.x - center.x) * scaleX;
-      if (zUp) {
-        v.y = center.y + (v.y - center.y) * scaleDepth;
+      if (isTorso) {
+        const sx = 0.95 - 0.09 * shoulderBand - 0.11 * waistBand + 0.11 * hipBand;
+        const sz = 0.95 - 0.05 * shoulderBand - 0.07 * waistBand + 0.08 * hipBand + (z > 0.02 ? 0.11 * chestBand : 0);
+        x *= sx;
+        z *= sz;
       } else {
-        v.z = center.z + (v.z - center.z) * scaleDepth;
+        // Gently pull arm roots inward to match narrower shoulders
+        const sign = x >= 0 ? 1 : -1;
+        x = sign * Math.max(0.14, Math.abs(x) - 0.018 * shoulderBand);
       }
-
-      v.applyMatrix4(fromRoot);
-      pos.setXYZ(i, v.x, v.y, v.z);
+      pos.setXYZ(i, x, y, z);
     }
-
     pos.needsUpdate = true;
     geom.computeVertexNormals();
     obj.geometry = geom;
   });
+}
 
-  // Slightly sleeker overall female stature proportion
-  root.scale.multiplyScalar(0.96);
+let sharedGltfLoader: GLTFLoader | null = null;
+function getLoader(): GLTFLoader {
+  if (!sharedGltfLoader) sharedGltfLoader = new GLTFLoader();
+  return sharedGltfLoader;
+}
+
+interface CachedMannequin {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+let mannequinPromise: Promise<CachedMannequin> | null = null;
+function loadMannequin(): Promise<CachedMannequin> {
+  if (!mannequinPromise) {
+    mannequinPromise = new Promise<CachedMannequin>((resolve, reject) => {
+      getLoader().load(
+        '/models/mannequin.glb',
+        (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations ?? [] }),
+        undefined,
+        (err) => {
+          mannequinPromise = null;
+          reject(err);
+        }
+      );
+    });
+  }
+  return mannequinPromise.then((a) => ({
+    scene: cloneSkinned(a.scene) as THREE.Group,
+    animations: a.animations,
+  }));
+}
+
+interface HighlightMeshRecord {
+  colorAttr: THREE.BufferAttribute;
+  vertexCount: number;
+  weights: Record<MuscleGroup, Float32Array>;
+}
+
+function shortestAngleDiff(from: number, to: number): number {
+  let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
 }
 
 export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
@@ -337,76 +247,44 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
   sex = 'MALE',
   primaryMuscles = [],
   secondaryMuscles = [],
-  selectedFatRegion = 'VISCERAL',
+  selectedFatRegion = null,
+  focusArea = null,
   visceralFatAreaCm2 = 55,
   shellOpacity = 0.32,
-  visualStyle: initialVisualStyle = 'XRAY',
-  heightPx = 385,
-  initialPreset = 'FRONT',
+  heightPx = 370,
+  onZoomOut,
   onSelectStructure,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const muscleMeshesRef = useRef<
-    Array<{
-      mesh: THREE.Mesh;
-      glowMesh: THREE.Mesh | null;
-      rawName: string;
-      group: MuscleGroup | null;
-    }>
-  >([]);
-  const primaryGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
-  const secondaryGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
-  const fatGlowMatRef = useRef<THREE.ShaderMaterial | null>(null);
-  const hologramShellRef = useRef<THREE.Group | null>(null);
-  const headMeshRef = useRef<THREE.Mesh | null>(null);
-  const headRimRef = useRef<THREE.Mesh | null>(null);
-  const skeletonGroupRef = useRef<THREE.Group | null>(null);
-  const visceralMeshesRef = useRef<
-    Array<{ mesh: THREE.Mesh; kind: 'OMENTUM_VISCERAL_FAT' | 'ABDOMINAL_ORGAN' | 'OTHER' }>
-  >([]);
-  const visceralCoreHaloRef = useRef<THREE.Mesh | null>(null);
-  const raycasterRef = useRef(new THREE.Raycaster());
+  const highlightRecordsRef = useRef<HighlightMeshRecord[]>([]);
+  const visceralCoreRef = useRef<THREE.Mesh | null>(null);
+  const targetCamRef = useRef<CylindricalCameraTarget>({ ...FULL_BODY_CAMERA });
 
   const [loading, setLoading] = useState(true);
   const [webglFailed, setWebglFailed] = useState(false);
   const [renderMode, setRenderMode] = useState<'3D' | '2D'>('3D');
   const [activeSex, setActiveSex] = useState<Sex>(sex);
-  const [visualStyle, setVisualStyle] = useState<AnatomyVisualStyle>(initialVisualStyle);
-  const [loadedSourceLabel, setLoadedSourceLabel] = useState<string>('Z-Anatomy 3D');
-  const [showSkeleton, setShowSkeleton] = useState(false);
-  const [activePreset, setActivePreset] = useState<CameraPreset>(initialPreset);
-  const [inspectedMeshName, setInspectedMeshName] = useState<string | null>(null);
-  const [inspectedLabel, setInspectedLabel] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveSex(sex);
   }, [sex]);
 
+  // Resolve active zoom target from clicked area (or full body when null)
+  const resolvedFocusArea: AnatomyFocusArea =
+    focusArea ?? (mode === 'FAT' ? selectedFatRegion : null);
+
+  useEffect(() => {
+    if (resolvedFocusArea && AREA_CAMERA_TARGETS[resolvedFocusArea]) {
+      targetCamRef.current = { ...AREA_CAMERA_TARGETS[resolvedFocusArea] };
+    } else {
+      targetCamRef.current = { ...FULL_BODY_CAMERA };
+    }
+  }, [resolvedFocusArea]);
+
   const primaryKey = primaryMuscles.join(',');
   const secondaryKey = secondaryMuscles.join(',');
 
-  const applyCameraPreset = (preset: CameraPreset) => {
-    setActivePreset(preset);
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-
-    const map: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-      FRONT: { pos: [0, 0.12, 2.32], target: [0, 0.04, 0] },
-      BACK: { pos: [0, 0.12, -2.32], target: [0, 0.04, 0] },
-      LEFT: { pos: [2.25, 0.1, 0.2], target: [0, 0.04, 0] },
-      RIGHT: { pos: [-2.25, 0.1, 0.2], target: [0, 0.04, 0] },
-      UPPER: { pos: [0, 0.42, 1.35], target: [0, 0.34, 0] },
-      LOWER: { pos: [0, -0.35, 1.52], target: [0, -0.4, 0] },
-    };
-    const cfg = map[preset];
-    cam.position.set(...cfg.pos);
-    ctrl.target.set(...cfg.target);
-    ctrl.update();
-  };
-
+  // Setup non-interactive Three.js scene with the smooth translucent athletic mannequin
   useEffect(() => {
     if (renderMode === '2D') return;
     const container = mountRef.current;
@@ -414,8 +292,6 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
 
     let disposed = false;
     let rafId = 0;
-    let mixer: THREE.AnimationMixer | null = null;
-    const clock = new THREE.Clock();
 
     setLoading(true);
     setWebglFailed(false);
@@ -439,335 +315,188 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.24;
+    renderer.toneMappingExposure = 1.18;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 30);
-    camera.position.set(0, 0.12, 2.32);
-    cameraRef.current = camera;
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 20);
+    // Start smoothly from current target
+    const curCam = {
+      azimuth: targetCamRef.current.azimuth,
+      radius: targetCamRef.current.radius,
+      camY: targetCamRef.current.camY,
+      target: new THREE.Vector3(...targetCamRef.current.target),
+    };
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.minDistance = 0.72;
-    controls.maxDistance = 4.2;
-    controls.target.set(0, 0.04, 0);
-    controls.update();
-    controlsRef.current = controls;
+    const applyCamToThree = () => {
+      camera.position.set(
+        curCam.target.x + Math.sin(curCam.azimuth) * curCam.radius,
+        curCam.camY,
+        curCam.target.z + Math.cos(curCam.azimuth) * curCam.radius
+      );
+      camera.lookAt(curCam.target);
+    };
+    applyCamToThree();
 
-    // Studio Hologram Lighting (dark dramatic base + crisp cyan & emerald rim lights)
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x070c17, 1.1);
+    // Soft architectural studio lighting for translucent frosted-white mannequin
+    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x0f172a, 1.35);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
-    keyLight.position.set(2.0, 2.8, 3.0);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    keyLight.position.set(2.2, 3.2, 3.0);
     scene.add(keyLight);
 
-    const sideCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.25);
-    sideCyanLight.position.set(-2.6, 1.6, -1.6);
-    scene.add(sideCyanLight);
+    const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.95);
+    fillLight.position.set(-2.4, 1.8, -1.6);
+    scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b, 1.05);
-    rimLight.position.set(0.4, 2.0, -3.1);
+    const rimLight = new THREE.DirectionalLight(mode === 'MUSCLE' ? 0x22f39b : 0xfbbf24, 0.75);
+    rimLight.position.set(0.0, 2.0, -3.0);
     scene.add(rimLight);
 
-    // Scanner ring under feet
-    const floorRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.445, 64),
+    // Subtle pedestal ring under feet (inspired by the studio mannequin stand!)
+    const standRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.36, 0.385, 64),
       new THREE.MeshBasicMaterial({
-        color: mode === 'MUSCLE' ? 0x22f39b : 0xf59e0b,
+        color: mode === 'MUSCLE' ? 0x22f39b : 0xfbbf24,
         transparent: true,
-        opacity: 0.32,
+        opacity: 0.28,
         side: THREE.DoubleSide,
       })
     );
-    floorRing.rotation.x = -Math.PI / 2;
-    floorRing.position.y = -0.9;
-    scene.add(floorRing);
+    standRing.rotation.x = -Math.PI / 2;
+    standRing.position.y = -0.9;
+    scene.add(standRing);
 
     const rootPivot = new THREE.Group();
     scene.add(rootPivot);
 
-    const modelSpec = resolveAnatomyModelSpec(activeSex);
+    loadMannequin()
+      .then(({ scene: model, animations }) => {
+        if (disposed) return;
 
-    // Try commercial Male/Female GLB first (CGTrader/TurboSquid drop-in), fallback seamlessly to Z-Anatomy
-    const loadMuscularAsset = async (): Promise<{
-      asset: CachedGltfAsset;
-      usedCommercial: boolean;
-    }> => {
-      try {
-        const commercial = await loadCachedGlb(modelSpec.commercialUrl);
-        return { asset: commercial, usedCommercial: true };
-      } catch {
-        const fallback = await loadCachedGlb(modelSpec.fallbackUrl);
-        return { asset: fallback, usedCommercial: false };
-      }
-    };
-
-    Promise.all([
-      loadMuscularAsset(),
-      loadCachedGlb('/models/head_mannequin.glb').catch(() => null),
-      loadCachedGlb('/models/skeletal.glb').catch(() => null),
-      mode === 'FAT' ? loadCachedGlb('/models/visceral.glb').catch(() => null) : Promise.resolve(null),
-    ])
-      .then(([{ asset, usedCommercial }, headAsset, skeletalAsset, visceralAsset]) => {
-        if (disposed || !asset?.scene) return;
-
-        const muscular = asset.scene;
-        const isFemaleFallback = !usedCommercial && modelSpec.applyFemaleMorphOnFallback;
-
-        if (isFemaleFallback) {
-          applyFemaleAnatomicalMorph(muscular);
+        if (activeSex === 'FEMALE') {
+          applyFemaleMannequinProportions(model);
         }
 
-        setLoadedSourceLabel(
-          usedCommercial
-            ? `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Pro 3D Pack (GLB)`
-            : activeSex === 'FEMALE'
-              ? 'Female 3D Anatomy (Proportioned) · Drop-In Ready'
-              : 'Male 3D Anatomy · Z-Anatomy'
-        );
-
-        const box = new THREE.Box3().setFromObject(muscular);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
-
-        const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        const scale = 1.8 / maxDim;
-
-        const alignLayer = (grp: THREE.Group) => {
-          grp.scale.multiplyScalar(scale);
-          grp.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
-          if (size.z > size.y * 1.2) {
-            grp.rotation.x = -Math.PI / 2;
-          }
-          rootPivot.add(grp);
-        };
-
-        // Track real anatomical head bounds before hiding exposed skull/facial muscles
-        const headBox = new THREE.Box3();
-        let hasHiddenHeadMeshes = false;
-        const zUpRaw = size.z > size.y * 1.2;
-        const rawMinH = zUpRaw ? box.min.z : box.min.y;
-        const rawSpanH = Math.max(0.001, zUpRaw ? size.z : size.y);
-        const headThresholdH = rawMinH + rawSpanH * 0.872;
-        const tmpMeshBox = new THREE.Box3();
-        const tmpMeshCenter = new THREE.Vector3();
-
-        const shouldHideAsHead = (obj: THREE.Mesh, rawName: string): boolean => {
-          if (isHeadOrFacialMesh(rawName)) return true;
-          tmpMeshBox.setFromObject(obj);
-          tmpMeshBox.getCenter(tmpMeshCenter);
-          const hVal = zUpRaw ? tmpMeshCenter.z : tmpMeshCenter.y;
-          return hVal >= headThresholdH;
-        };
-
-        // 1. Sculpted Muscle Meshes + World-Space Neon Glow Aura Clones
-        const collected: typeof muscleMeshesRef.current = [];
-        const primaryGlowMat = createMuscleGlowAuraMaterial(0x22f39b, 0.0085);
-        const secondaryGlowMat = createMuscleGlowAuraMaterial(0x38bdf8, 0.006);
-        const fatGlowMat = createMuscleGlowAuraMaterial(0xfbbf24, 0.0085);
-        primaryGlowMatRef.current = primaryGlowMat;
-        secondaryGlowMatRef.current = secondaryGlowMat;
-        fatGlowMatRef.current = fatGlowMat;
-
-        muscular.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh)) return;
-          const rawName = obj.name || obj.parent?.name || '';
-          if (isObstructiveConnectiveMesh(rawName)) {
-            obj.visible = false;
-            return;
-          }
-          if (shouldHideAsHead(obj, rawName)) {
-            headBox.expandByObject(obj);
-            hasHiddenHeadMeshes = true;
-            obj.visible = false;
-            return;
-          }
-          const group = mapAnatomyNameToMuscleGroup(rawName);
-          obj.material = new THREE.MeshStandardMaterial({
-            color: 0x151c29,
-            emissive: 0x070d18,
-            emissiveIntensity: 0.22,
-            roughness: 0.5,
-            metalness: 0.14,
-          });
-
-          // Create lightweight additive neon aura mesh for highlighted muscles
-          let glowMesh: THREE.Mesh | null = null;
-          if (group) {
-            glowMesh = new THREE.Mesh(obj.geometry, primaryGlowMat);
-            glowMesh.visible = false;
-            glowMesh.raycast = () => undefined;
-            obj.add(glowMesh);
-          }
-
-          collected.push({ mesh: obj, glowMesh, rawName, group });
-        });
-        muscleMeshesRef.current = collected;
-
-        // Build Translucent Glowing Blue Fresnel Outer Contour Shell (world-space thickness!)
-        const holoShell = muscular.clone(true);
-        const fresnelMat = createFresnelShellMaterial(0x38bdf8, 0.46, 0.008);
-        holoShell.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh)) return;
-          if (!obj.visible) return;
-          obj.material = fresnelMat;
-          obj.raycast = () => undefined;
-        });
-        hologramShellRef.current = holoShell;
-
-        alignLayer(muscular);
-        alignLayer(holoShell);
-
-        // Place Real 3D-Scanned Human Mannequin Head at exact anatomical 1:7.5 crown-to-neck proportions
-        headMeshRef.current = null;
-        headRimRef.current = null;
-        if (hasHiddenHeadMeshes && headAsset?.scene) {
-          // Total aligned standing height is 1.80 units (feet at -0.90, crown at +0.90)
-          const alignedCrownY = (zUpRaw ? size.z : size.y) * scale * 0.5;
-          const targetHeadHeight = (zUpRaw ? size.z : size.y) * scale * (activeSex === 'FEMALE' ? 0.148 : 0.154);
-          const alignedHeadCenter = new THREE.Vector3(
-            0,
-            alignedCrownY - targetHeadHeight * 0.5,
-            0.012
-          );
-
-          const { group: realHead, headMesh, rimMesh } = buildRealMannequinHead(
-            headAsset.scene,
-            alignedHeadCenter,
-            targetHeadHeight,
-            activeSex,
-            fresnelMat
-          );
-          headMeshRef.current = headMesh;
-          headRimRef.current = rimMesh;
-          rootPivot.add(realHead);
-        }
-
-        // Support embedded animations automatically if a rigged commercial GLB is dropped in
-        if (asset.animations && asset.animations.length > 0) {
-          mixer = new THREE.AnimationMixer(muscular);
-          const action = mixer.clipAction(asset.animations[0]);
+        // Freeze in the clean relaxed athletic standing stance ('idle') so arms hang naturally
+        const idleClip = animations.find((a) => a.name.toLowerCase() === 'idle') ?? animations[0];
+        if (idleClip) {
+          const mixer = new THREE.AnimationMixer(model);
+          const action = mixer.clipAction(idleClip);
           action.play();
+          mixer.setTime(0.35);
+          model.updateMatrixWorld(true);
         }
 
-        // 2. Optional Skeletal Layer
-        if (skeletalAsset?.scene) {
-          const skeletal = skeletalAsset.scene;
-          if (isFemaleFallback) applyFemaleAnatomicalMorph(skeletal);
-          skeletal.traverse((obj) => {
-            if (!(obj instanceof THREE.Mesh)) return;
-            obj.material = new THREE.MeshStandardMaterial({
-              color: 0xe2e8f0,
-              roughness: 0.6,
-              metalness: 0.05,
-              transparent: true,
-              opacity: 0.35,
-              depthWrite: false,
-            });
-          });
-          skeletal.visible = showSkeleton;
-          skeletonGroupRef.current = skeletal;
-          alignLayer(skeletal);
+        // Center mannequin vertically (-0.90 feet .. +0.90 head)
+        model.position.set(0, -0.9, 0);
+        if (activeSex === 'FEMALE') {
+          model.scale.setScalar(0.96);
+          model.position.y = -0.88;
         }
 
-        // 3. Visceral Organs & Fat Core (Food / Fat Mode)
-        if (mode === 'FAT') {
-          const vMeshes: typeof visceralMeshesRef.current = [];
-          if (visceralAsset?.scene) {
-            const visceral = visceralAsset.scene;
-            visceral.traverse((obj) => {
-              if (!(obj instanceof THREE.Mesh)) return;
-              const rawName = obj.name || obj.parent?.name || '';
-              const kind = classifyVisceralMesh(rawName);
-              if (kind === 'OTHER') {
-                obj.visible = false;
-                return;
-              }
-              obj.material = new THREE.MeshStandardMaterial({
-                color: kind === 'OMENTUM_VISCERAL_FAT' ? 0xf59e0b : 0x38bdf8,
-                emissive: kind === 'OMENTUM_VISCERAL_FAT' ? 0xf97316 : 0x0284c7,
-                emissiveIntensity: kind === 'OMENTUM_VISCERAL_FAT' ? 0.85 : 0.3,
-                roughness: 0.3,
-                transparent: true,
-                opacity: kind === 'OMENTUM_VISCERAL_FAT' ? 0.96 : 0.42,
-                depthWrite: kind === 'OMENTUM_VISCERAL_FAT',
-              });
-              vMeshes.push({ mesh: obj, kind });
-            });
-            visceralMeshesRef.current = vMeshes;
-            alignLayer(visceral);
+        // Unified 32% translucent frosted-white mannequin material (head, body, limbs, joints!)
+        const translucentMannequinMat = new THREE.MeshStandardMaterial({
+          color: 0xe6f0ff,
+          emissive: 0x162b47,
+          emissiveIntensity: 0.34,
+          roughness: 0.28,
+          metalness: 0.08,
+          transparent: true,
+          opacity: shellOpacity,
+          depthWrite: false,
+        });
+
+        const records: HighlightMeshRecord[] = [];
+        const overlayMeshes: Array<{ parent: THREE.Object3D; overlay: THREE.SkinnedMesh }> = [];
+
+        model.traverse((obj) => {
+          if (!(obj instanceof THREE.SkinnedMesh)) return;
+          obj.material = translucentMannequinMat;
+          obj.renderOrder = 1;
+
+          // Build per-vertex anatomical weight table in rest pose for smooth glowing highlights
+          const geom = obj.geometry.clone();
+          const pos = geom.attributes.position;
+          const count = pos.count;
+          const weights = {} as Record<MuscleGroup, Float32Array>;
+          for (const m of ALL_MUSCLES) {
+            weights[m] = new Float32Array(count);
+          }
+          for (let i = 0; i < count; i += 1) {
+            const x = pos.getX(i);
+            const y = pos.getY(i);
+            const z = pos.getZ(i);
+            for (const m of ALL_MUSCLES) {
+              weights[m][i] = computeVertexMuscleWeight(m, x, y, z);
+            }
           }
 
-          const vfaScale = Math.min(1.35, Math.max(0.72, visceralFatAreaCm2 / 65));
-          const halo = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 32, 24),
+          const rgba = new Float32Array(count * 4);
+          const colorAttr = new THREE.BufferAttribute(rgba, 4);
+          geom.setAttribute('color', colorAttr);
+
+          const highlightMat = new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.NormalBlending,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+          });
+
+          const overlay = new THREE.SkinnedMesh(geom, highlightMat);
+          overlay.bind(obj.skeleton, obj.bindMatrix);
+          overlay.renderOrder = 2;
+          if (obj.parent) {
+            overlayMeshes.push({ parent: obj.parent, overlay });
+          }
+
+          records.push({ colorAttr, vertexCount: count, weights });
+        });
+
+        for (const { parent, overlay } of overlayMeshes) {
+          parent.add(overlay);
+        }
+
+        highlightRecordsRef.current = records;
+        rootPivot.add(model);
+
+        // Internal Glowing Visceral Adipose Core (Food Diary mode)
+        visceralCoreRef.current = null;
+        if (mode === 'FAT') {
+          const vfaScale = Math.min(1.35, Math.max(0.75, visceralFatAreaCm2 / 60));
+          const core = new THREE.Mesh(
+            new THREE.SphereGeometry(0.105, 32, 24),
             new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x0ea5e9,
-              emissiveIntensity: 0.75,
-              roughness: 0.2,
+              color: 0xfbbf24,
+              emissive: 0xf97316,
+              emissiveIntensity: 1.05,
+              roughness: 0.25,
               transparent: true,
-              opacity: 0.36,
+              opacity: 0.22,
               depthWrite: false,
             })
           );
-          halo.position.set(0, 0.1, 0.03);
-          halo.scale.set(1.05 * vfaScale, 1.2 * vfaScale, 0.78 * vfaScale);
-          halo.name = 'Visceral Adipose Core (InBody VFA)';
-          rootPivot.add(halo);
-          visceralCoreHaloRef.current = halo;
+          core.position.set(0, 0.16, 0.02);
+          core.scale.set(1.0 * vfaScale, 1.15 * vfaScale, 0.72 * vfaScale);
+          core.renderOrder = 3;
+          rootPivot.add(core);
+          visceralCoreRef.current = core;
         }
 
-        applyCameraPreset(initialPreset);
         setLoading(false);
       })
       .catch((err) => {
-        console.error('Anatomy3D load error:', err);
+        console.error('Mannequin 3D load error:', err);
         if (!disposed) {
           setWebglFailed(true);
           setLoading(false);
         }
       });
-
-    // Click / Tap Raycasting
-    let pointerDownPos = { x: 0, y: 0 };
-    const onPointerDown = (e: PointerEvent) => {
-      pointerDownPos = { x: e.clientX, y: e.clientY };
-    };
-    const onPointerUp = (e: PointerEvent) => {
-      const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (dist > 6) return;
-
-      const rect = renderer.domElement.getBoundingClientRect();
-      const ndc = new THREE.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
-      );
-      raycasterRef.current.setFromCamera(ndc, camera);
-
-      const targets = muscleMeshesRef.current.map((m) => m.mesh);
-      const hits = raycasterRef.current.intersectObjects(targets, false);
-      if (hits.length > 0) {
-        const hitMesh = hits[0].object as THREE.Mesh;
-        const rec = muscleMeshesRef.current.find((m) => m.mesh === hitMesh);
-        if (rec) {
-          const label = formatClinicalAnatomyLabel(rec.rawName);
-          setInspectedMeshName((prev) => (prev === rec.rawName ? null : rec.rawName));
-          setInspectedLabel((prev) => (prev === label ? null : label));
-          onSelectStructure?.({ clinicalName: label, muscleGroup: rec.group });
-        }
-      }
-    };
-
-    renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const handleResize = () => {
       if (!container) return;
@@ -778,11 +507,25 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
     };
     window.addEventListener('resize', handleResize);
 
+    const clock = new THREE.Clock();
+    const desiredTargetVec = new THREE.Vector3();
+
     const animate = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(animate);
-      if (mixer) mixer.update(clock.getDelta());
-      controls.update();
+
+      const dt = Math.min(0.05, clock.getDelta());
+      const smooth = 1 - Math.exp(-5.8 * dt);
+      const tgt = targetCamRef.current;
+
+      // Smooth cylindrical arc orbit + zoom into selected area (or back out to full body!)
+      curCam.azimuth += shortestAngleDiff(curCam.azimuth, tgt.azimuth) * smooth;
+      curCam.radius += (tgt.radius - curCam.radius) * smooth;
+      curCam.camY += (tgt.camY - curCam.camY) * smooth;
+      desiredTargetVec.set(tgt.target[0], tgt.target[1], tgt.target[2]);
+      curCam.target.lerp(desiredTargetVec, smooth);
+
+      applyCamToThree();
       renderer.render(scene, camera);
     };
     animate();
@@ -791,211 +534,113 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
       disposed = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      controls.dispose();
       renderer.dispose();
     };
-  }, [mode, activeSex, heightPx, renderMode]);
+  }, [mode, activeSex, heightPx, renderMode, shellOpacity, visceralFatAreaCm2]);
 
-  // Apply Hologram (Dark Charcoal + Translucent Blue Fresnel Shell + Glowing Emerald Muscles) vs X-Ray Mode
+  // Update vertex highlight glow whenever selected muscles or fat depot changes
   useEffect(() => {
     const pSet = new Set(primaryMuscles);
     const sSet = new Set(secondaryMuscles.filter((m) => !pSet.has(m)));
-    const fatHighlightSet = new Set(
-      mode === 'FAT' ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : []
-    );
+    const fatMuscles =
+      mode === 'FAT' && selectedFatRegion ? FAT_REGION_TO_MUSCLES[selectedFatRegion] ?? [] : [];
+    const fatSet = new Set(fatMuscles);
 
-    const isSolidHologram = visualStyle === 'HOLOGRAM';
-    // In Transparent Mannequin mode (32% glass), hide the noisy 400-muscle duplicate shell so the glass body is crystal-clear!
-    if (hologramShellRef.current) {
-      hologramShellRef.current.visible = isSolidHologram;
-    }
-    if (headRimRef.current) {
-      headRimRef.current.visible = true;
-    }
+    // RGB colors (linear-friendly vibrant values)
+    const primaryCol = [0.13, 0.95, 0.61]; // Neon emerald #22f39b
+    const secondaryCol = [0.22, 0.74, 0.97]; // Electric cyan #38bdf8
+    const fatCol = [0.98, 0.75, 0.14]; // Warm amber-gold #fbbf24
 
-    // Keep head material 100% consistent with the unselected body in BOTH Transparent Mannequin (32%) & Solid modes!
-    if (headMeshRef.current) {
-      const hMat = headMeshRef.current.material as THREE.MeshStandardMaterial;
-      if (isSolidHologram) {
-        hMat.color.setHex(0x151c29);
-        hMat.emissive.setHex(0x070d18);
-        hMat.emissiveIntensity = 0.22;
-        hMat.roughness = 0.5;
-        hMat.metalness = 0.14;
-        hMat.transparent = false;
-        hMat.opacity = 1.0;
-        hMat.depthWrite = true;
-      } else {
-        // Transparent glass mannequin head matching the 32% transparent body
-        hMat.color.setHex(0x7dd3fc);
-        hMat.emissive.setHex(0x0f2942);
-        hMat.emissiveIntensity = 0.34;
-        hMat.roughness = 0.24;
-        hMat.metalness = 0.12;
-        hMat.transparent = true;
-        hMat.opacity = shellOpacity;
-        hMat.depthWrite = false;
+    for (const rec of highlightRecordsRef.current) {
+      const arr = rec.colorAttr.array as Float32Array;
+      for (let i = 0; i < rec.vertexCount; i += 1) {
+        let pW = 0;
+        let sW = 0;
+        let fW = 0;
+
+        if (mode === 'MUSCLE') {
+          for (const m of pSet) {
+            const w = rec.weights[m]?.[i] ?? 0;
+            if (w > pW) pW = w;
+          }
+          for (const m of sSet) {
+            const w = rec.weights[m]?.[i] ?? 0;
+            if (w > sW) sW = w;
+          }
+        } else {
+          for (const m of fatSet) {
+            const w = rec.weights[m]?.[i] ?? 0;
+            if (w > fW) fW = w;
+          }
+        }
+
+        const o = i * 4;
+        if (mode === 'MUSCLE' && pW > 0.08) {
+          arr[o] = primaryCol[0];
+          arr[o + 1] = primaryCol[1];
+          arr[o + 2] = primaryCol[2];
+          arr[o + 3] = Math.min(0.92, pW * 1.05);
+        } else if (mode === 'MUSCLE' && sW > 0.08) {
+          arr[o] = secondaryCol[0];
+          arr[o + 1] = secondaryCol[1];
+          arr[o + 2] = secondaryCol[2];
+          arr[o + 3] = Math.min(0.68, sW * 0.75);
+        } else if (mode === 'FAT' && fW > 0.08) {
+          arr[o] = fatCol[0];
+          arr[o + 1] = fatCol[1];
+          arr[o + 2] = fatCol[2];
+          arr[o + 3] = Math.min(0.88, fW * 0.98);
+        } else {
+          arr[o] = 0;
+          arr[o + 1] = 0;
+          arr[o + 2] = 0;
+          arr[o + 3] = 0;
+        }
       }
-      hMat.needsUpdate = true;
+      rec.colorAttr.needsUpdate = true;
     }
 
-    for (const { mesh, glowMesh, rawName, group } of muscleMeshesRef.current) {
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      if (!mat) continue;
-
-      const isDirectlyTapped = inspectedMeshName === rawName;
-
-      if (isDirectlyTapped) {
-        mat.color.setHex(0x6ee7b7);
-        mat.emissive.setHex(0x22f39b);
-        mat.emissiveIntensity = 0.92;
-        mat.roughness = 0.25;
-        mat.transparent = false;
-        mat.opacity = 1.0;
-        mat.depthWrite = true;
-        if (glowMesh) {
-          if (primaryGlowMatRef.current) glowMesh.material = primaryGlowMatRef.current;
-          glowMesh.visible = true;
-        }
-      } else if (mode === 'MUSCLE' && group && pSet.has(group)) {
-        // Primary targeted muscle: vivid glowing neon emerald + world-space green outer aura
-        mat.color.setHex(0x22f39b);
-        mat.emissive.setHex(0x10b981);
-        mat.emissiveIntensity = 0.72;
-        mat.roughness = 0.3;
-        mat.transparent = false;
-        mat.opacity = 1.0;
-        mat.depthWrite = true;
-        if (glowMesh) {
-          if (primaryGlowMatRef.current) glowMesh.material = primaryGlowMatRef.current;
-          glowMesh.visible = true;
-        }
-      } else if (mode === 'MUSCLE' && group && sSet.has(group)) {
-        // Secondary synergist: luminous electric cyan + subtle cyan aura
-        mat.color.setHex(0x38bdf8);
-        mat.emissive.setHex(0x0284c7);
-        mat.emissiveIntensity = 0.56;
-        mat.roughness = 0.34;
-        mat.transparent = false;
-        mat.opacity = 1.0;
-        mat.depthWrite = true;
-        if (glowMesh) {
-          if (secondaryGlowMatRef.current) glowMesh.material = secondaryGlowMatRef.current;
-          glowMesh.visible = true;
-        }
-      } else if (mode === 'FAT' && group && fatHighlightSet.has(group)) {
-        // Highlighted subcutaneous fat storage depot: vivid glowing amber-gold + world-space amber aura
-        mat.color.setHex(0xfbbf24);
-        mat.emissive.setHex(0xd97706);
-        mat.emissiveIntensity = 0.72;
-        mat.roughness = 0.3;
-        mat.transparent = false;
-        mat.opacity = 1.0;
-        mat.depthWrite = true;
-        if (glowMesh) {
-          if (fatGlowMatRef.current) glowMesh.material = fatGlowMatRef.current;
-          glowMesh.visible = true;
-        }
-      } else if (
-        mode === 'FAT' &&
-        visualStyle === 'HOLOGRAM' &&
-        selectedFatRegion === 'VISCERAL' &&
-        group === 'ABS'
-      ) {
-        // Keep anterior abs translucent when inspecting deep internal Visceral Fat so core shines through!
-        mat.color.setHex(0x38bdf8);
-        mat.emissive.setHex(0x0f2942);
-        mat.emissiveIntensity = 0.3;
-        mat.roughness = 0.22;
-        mat.transparent = true;
-        mat.opacity = Math.min(0.28, Math.max(0.14, shellOpacity));
-        mat.depthWrite = false;
-        if (glowMesh) glowMesh.visible = false;
-      } else if (visualStyle === 'HOLOGRAM') {
-        // Deep sculpted matte charcoal unselected body inside the glowing blue silhouette (same in Workout & Diary!)
-        mat.color.setHex(0x151c29);
-        mat.emissive.setHex(0x070d18);
-        mat.emissiveIntensity = 0.22;
-        mat.roughness = 0.5;
-        mat.transparent = false;
-        mat.opacity = 1.0;
-        mat.depthWrite = true;
-        if (glowMesh) glowMesh.visible = false;
-      } else {
-        // Clean 32% transparent glass mannequin body (default on BOTH Workout & Diary pages!)
-        mat.color.setHex(0x7dd3fc);
-        mat.emissive.setHex(0x0f2942);
-        mat.emissiveIntensity = 0.34;
-        mat.roughness = 0.24;
-        mat.metalness = 0.12;
-        mat.transparent = true;
-        mat.opacity = shellOpacity;
-        mat.depthWrite = false;
-        if (glowMesh) glowMesh.visible = false;
-      }
+    if (visceralCoreRef.current) {
+      const mat = visceralCoreRef.current.material as THREE.MeshStandardMaterial;
+      const isVisceral = selectedFatRegion === 'VISCERAL';
+      mat.opacity = isVisceral ? 0.9 : selectedFatRegion === null ? 0.34 : 0.14;
+      mat.emissiveIntensity = isVisceral ? 1.25 : 0.45;
       mat.needsUpdate = true;
     }
-
-    if (mode === 'FAT') {
-      const visceralActive = selectedFatRegion === 'VISCERAL';
-      for (const { mesh, kind } of visceralMeshesRef.current) {
-        const mat = mesh.material as THREE.MeshStandardMaterial;
-        if (!mat) continue;
-        if (kind === 'OMENTUM_VISCERAL_FAT') {
-          mat.color.setHex(visceralActive ? 0xfbbf24 : 0xf59e0b);
-          mat.emissive.setHex(visceralActive ? 0xf97316 : 0xb45309);
-          mat.emissiveIntensity = visceralActive ? 0.95 : 0.45;
-          mat.opacity = visceralActive ? 0.98 : 0.55;
-          mat.depthWrite = visceralActive;
-        } else {
-          mat.opacity = visceralActive ? 0.58 : 0.22;
-        }
-        mat.needsUpdate = true;
-      }
-      if (visceralCoreHaloRef.current) {
-        const hMat = visceralCoreHaloRef.current.material as THREE.MeshStandardMaterial;
-        hMat.opacity = visceralActive ? 0.44 : 0.16;
-        hMat.emissiveIntensity = visceralActive ? 0.85 : 0.3;
-        hMat.needsUpdate = true;
-      }
-    }
-  }, [mode, primaryKey, secondaryKey, selectedFatRegion, shellOpacity, visualStyle, inspectedMeshName, loading]);
-
-  useEffect(() => {
-    if (skeletonGroupRef.current) {
-      skeletonGroupRef.current.visible = showSkeleton;
-    }
-  }, [showSkeleton, loading]);
+  }, [mode, primaryKey, secondaryKey, selectedFatRegion, loading]);
 
   const show2D = renderMode === '2D' || webglFailed;
+  const isZoomed = Boolean(resolvedFocusArea);
+
+  const focusLabel = resolvedFocusArea
+    ? resolvedFocusArea.replace(/_/g, ' ')
+    : 'Full Body View';
 
   return (
     <div style={{ position: 'relative', width: '100%' }}>
-      {/* Sex Toggle, Visual Style (Hologram vs X-Ray), 3D/2D Fallback & Camera Presets */}
+      {/* Clean Minimal Control Strip: Zoom Out to Full Body + Male/Female + Optional 2D Lite */}
       <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.45rem' }}>
-        <div className="row-wrap" style={{ gap: '0.26rem' }}>
-          {!show2D &&
-            (['FRONT', 'BACK', 'LEFT', 'RIGHT', 'UPPER', 'LOWER'] as CameraPreset[]).map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`cyber-toggle-btn ${activePreset === p ? 'active' : ''}`}
-                onClick={() => applyCameraPreset(p)}
-              >
-                {p.charAt(0) + p.slice(1).toLowerCase()}
-              </button>
-            ))}
+        <div className="row-wrap" style={{ gap: '0.3rem' }}>
+          {isZoomed ? (
+            <button
+              type="button"
+              className="cyber-toggle-btn active"
+              onClick={() => onZoomOut?.()}
+            >
+              <Maximize2 size={11} aria-hidden="true" /> Zoom Out · Full Body
+            </button>
+          ) : (
+            <span style={{ fontSize: '0.73rem', color: '#94a3b8', fontWeight: 600 }}>
+              Tap an area below to zoom in
+            </span>
+          )}
         </div>
 
         <div className="row-wrap" style={{ gap: '0.26rem' }}>
-          {/* Male / Female Anatomy Selector (defaults to user profile sex) */}
           <button
             type="button"
             className={`cyber-toggle-btn ${activeSex === 'MALE' ? 'active' : ''}`}
             onClick={() => setActiveSex('MALE')}
-            title="Show Male anatomy model"
           >
             Male
           </button>
@@ -1003,56 +648,17 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
             type="button"
             className={`cyber-toggle-btn ${activeSex === 'FEMALE' ? 'active' : ''}`}
             onClick={() => setActiveSex('FEMALE')}
-            title="Show Female anatomy model"
           >
             Female
           </button>
-
-          {!show2D && (
-            <button
-              type="button"
-              className={`cyber-toggle-btn ${visualStyle === 'XRAY' ? 'active' : ''}`}
-              onClick={() => setVisualStyle((v) => (v === 'XRAY' ? 'HOLOGRAM' : 'XRAY'))}
-              title="Toggle Transparent Glass Mannequin vs Solid Dark Shell"
-            >
-              {visualStyle === 'XRAY' ? 'Transparent' : 'Solid'}
-            </button>
-          )}
-
           {mode === 'MUSCLE' && (
             <button
               type="button"
               className={`cyber-toggle-btn ${show2D ? 'active' : ''}`}
               onClick={() => setRenderMode((r) => (r === '3D' ? '2D' : '3D'))}
-              title="Switch between interactive 3D WebGL and lightweight 2D SVG"
             >
               {show2D ? '3D View' : '2D Lite'}
             </button>
-          )}
-
-          {!show2D && (
-            <>
-              <button
-                type="button"
-                className={`cyber-toggle-btn ${showSkeleton ? 'active' : ''}`}
-                onClick={() => setShowSkeleton((s) => !s)}
-                title="Toggle optional skeletal bone layer"
-              >
-                <Layers size={11} aria-hidden="true" /> Bones
-              </button>
-              <button
-                type="button"
-                className="cyber-toggle-btn"
-                onClick={() => {
-                  setInspectedMeshName(null);
-                  setInspectedLabel(null);
-                  applyCameraPreset('FRONT');
-                }}
-                aria-label="Reset 3D camera"
-              >
-                <RotateCcw size={11} aria-hidden="true" />
-              </button>
-            </>
           )}
         </div>
       </div>
@@ -1062,11 +668,9 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           sex={activeSex}
           primaryMuscles={primaryMuscles}
           secondaryMuscles={secondaryMuscles}
-          onSelectMuscle={(m) => {
-            const label = m.replace(/_/g, ' ');
-            setInspectedLabel(label);
-            onSelectStructure?.({ clinicalName: label, muscleGroup: m });
-          }}
+          onSelectMuscle={(m) =>
+            onSelectStructure?.({ clinicalName: m.replace(/_/g, ' '), muscleGroup: m })
+          }
         />
       ) : (
         <div className="cyber-stage" style={{ margin: '0.2rem 0 0.55rem', padding: '0.2rem' }}>
@@ -1075,13 +679,14 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
           <span className="reticle bl" aria-hidden="true" />
           <span className="reticle br" aria-hidden="true" />
 
+          {/* Strictly Non-Interactive 3D Stage — never hijacks touch/scroll */}
           <div
             ref={mountRef}
             style={{
               width: '100%',
               height: heightPx,
-              cursor: 'grab',
-              touchAction: 'none',
+              pointerEvents: 'none',
+              userSelect: 'none',
               borderRadius: 12,
               overflow: 'hidden',
             }}
@@ -1101,11 +706,10 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
                 borderRadius: 12,
               }}
             >
-              Loading {activeSex === 'FEMALE' ? 'Female' : 'Male'} 3D Hologram Anatomy…
+              Loading Translucent 3D Mannequin…
             </div>
           )}
 
-          {/* Interactive Structure Inspector Pill */}
           <div
             style={{
               position: 'absolute',
@@ -1116,35 +720,26 @@ export const ClinicalAnatomy3D: React.FC<ClinicalAnatomy3DProps> = ({
               justifyContent: 'space-between',
               alignItems: 'center',
               pointerEvents: 'none',
-              gap: '0.4rem',
             }}
           >
             <span
               style={{
                 padding: '0.26rem 0.65rem',
                 borderRadius: 999,
-                background: 'rgba(6, 11, 20, 0.84)',
+                background: 'rgba(6, 11, 20, 0.82)',
                 border: '1px solid rgba(56, 189, 248, 0.35)',
-                color: inspectedLabel ? '#22f39b' : '#94a3b8',
+                color: isZoomed ? '#22f39b' : '#cbd5e1',
                 fontSize: '0.72rem',
                 fontWeight: 700,
                 backdropFilter: 'blur(8px)',
               }}
             >
               <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} aria-hidden="true" />
-              {inspectedLabel
-                ? inspectedLabel
-                : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Transparent Mannequin · Drag 360° · Tap any muscle`}
+              {isZoomed ? `Focused: ${focusLabel}` : `${activeSex === 'FEMALE' ? 'Female' : 'Male'} Full Body`}
             </span>
           </div>
         </div>
       )}
-
-      <div style={{ fontSize: '0.67rem', color: '#64748b', textAlign: 'right', marginBottom: '0.25rem' }}>
-        {show2D
-          ? `Lightweight 2D ${activeSex === 'FEMALE' ? 'Female' : 'Male'} Muscle Map`
-          : `3D Anatomy: ${loadedSourceLabel} (Z-Anatomy CC-BY-SA 4.0 · Head Scan CC-BY 3.0)`}
-      </div>
     </div>
   );
 };

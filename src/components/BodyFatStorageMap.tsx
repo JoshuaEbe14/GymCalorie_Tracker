@@ -22,7 +22,8 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
   hasUploadedScan,
   onLoadSampleInBody,
 }) => {
-  const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id']>('TRUNK_SUBQ');
+  // Starts at null (Full Body view) — tapping a fat depot card smoothly zooms into that area; tapping again zooms out!
+  const [selectedRegionId, setSelectedRegionId] = useState<BodyFatDistributionRegion['id'] | null>(null);
 
   const activeRegion =
     analysis.regions.find((r) => r.id === selectedRegionId) ?? analysis.regions[0];
@@ -98,17 +99,17 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
           <LazyAnatomy3D
             mode="FAT"
             sex={sex}
-            visualStyle="XRAY"
             selectedFatRegion={selectedRegionId}
+            focusArea={selectedRegionId}
             visceralFatAreaCm2={analysis.visceralFatAreaCm2}
             shellOpacity={0.32}
             heightPx={365}
-            initialPreset="FRONT"
+            onZoomOut={() => setSelectedRegionId(null)}
           />
         </Suspense>
       </ErrorBoundary>
 
-      {/* Interactive Anatomical Fat Depot Cards */}
+      {/* Interactive Anatomical Fat Depot Cards (Tap to Zoom In / Tap Again to Zoom Out) */}
       <div className="grid-2" style={{ gap: '0.55rem' }}>
         {analysis.regions.map((region) => {
           const isSel = region.id === selectedRegionId;
@@ -116,7 +117,9 @@ export const BodyFatStorageMap: React.FC<BodyFatStorageMapProps> = ({
             <button
               key={region.id}
               type="button"
-              onClick={() => setSelectedRegionId(region.id)}
+              onClick={() =>
+                setSelectedRegionId((prev) => (prev === region.id ? null : region.id))
+              }
               style={{
                 textAlign: 'start',
                 padding: '0.62rem 0.78rem',

@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { MuscleGroup, Sex } from '../domain/types';
-import type { CameraPreset } from './ClinicalAnatomy3D';
 import { ErrorBoundary } from './ErrorBoundary';
 import { MuscleMap2DFallback } from './MuscleMap2DFallback';
 
@@ -20,8 +19,6 @@ interface MuscleAnatomyMapProps {
   recoveryCountdown?: string;
   onClearFocus?: () => void;
 }
-
-const BACK_ONLY_MUSCLES: MuscleGroup[] = ['BACK', 'REAR_DELTS', 'TRICEPS', 'GLUTES', 'HAMSTRINGS', 'CALVES'];
 
 const MUSCLE_RING_ORDER: Array<{ key: MuscleGroup; label: string; weeklyTarget: number }> = [
   { key: 'CHEST', label: 'Chest', weeklyTarget: 12 },
@@ -48,7 +45,6 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
   onClearFocus,
 }) => {
   const [selectedRingMuscle, setSelectedRingMuscle] = useState<MuscleGroup | null>(null);
-  const [tappedClinical, setTappedClinical] = useState<string | null>(null);
 
   const activePrimary = useMemo(
     () => (selectedRingMuscle ? [selectedRingMuscle] : primaryMuscles),
@@ -60,16 +56,17 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
     [selectedRingMuscle, secondaryMuscles]
   );
 
-  const initialPreset: CameraPreset = useMemo(() => {
-    const backHits = activePrimary.filter((m) => BACK_ONLY_MUSCLES.includes(m)).length;
-    return backHits > activePrimary.length - backHits ? 'BACK' : 'FRONT';
-  }, [activePrimary]);
+  // Smooth auto-zoom area: zooms into tapped ring muscle, OR first primary muscle when an exercise is focused
+  const zoomFocusArea = useMemo<MuscleGroup | null>(() => {
+    if (selectedRingMuscle) return selectedRingMuscle;
+    if (onClearFocus && primaryMuscles.length > 0) return primaryMuscles[0];
+    return null;
+  }, [selectedRingMuscle, onClearFocus, primaryMuscles]);
 
   const primarySet = new Set<MuscleGroup>(activePrimary);
   const secondarySet = new Set<MuscleGroup>(activeSecondary.filter((m) => !primarySet.has(m)));
 
   const handleRingClick = (m: MuscleGroup) => {
-    setTappedClinical(null);
     setSelectedRingMuscle((prev) => (prev === m ? null : m));
   };
 
@@ -117,11 +114,6 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             <span className="legend-dot" style={{ background: '#38bdf8', boxShadow: '0 0 8px #38bdf8' }} />
             Secondary Synergist
           </span>
-          {tappedClinical && (
-            <span className="cyber-pill" style={{ fontSize: '0.7rem' }}>
-              {tappedClinical}
-            </span>
-          )}
         </div>
 
         {(selectedRingMuscle || onClearFocus) && (
@@ -130,16 +122,15 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             className="cyber-toggle-btn"
             onClick={() => {
               setSelectedRingMuscle(null);
-              setTappedClinical(null);
               onClearFocus?.();
             }}
           >
-            Show Full Session
+            Show Full Body
           </button>
         )}
       </div>
 
-      {/* Lazy-Loaded 3D Transparent Muscular Exoskeleton + Selective Muscle Highlighting */}
+      {/* Non-Interactive Translucent 3D Mannequin with Smooth Auto-Zoom */}
       <ErrorBoundary
         fallback={
           <MuscleMap2DFallback
@@ -155,27 +146,32 @@ export const MuscleAnatomyMap: React.FC<MuscleAnatomyMapProps> = ({
             <div
               className="cyber-stage"
               style={{
-                height: 385,
+                height: 370,
                 display: 'grid',
                 placeItems: 'center',
                 color: '#94a3b8',
                 fontSize: '0.86rem',
               }}
             >
-              Loading 3D Anatomy View…
+              Loading Translucent 3D Mannequin…
             </div>
           }
         >
           <LazyAnatomy3D
             mode="MUSCLE"
             sex={sex}
-            visualStyle="XRAY"
             primaryMuscles={activePrimary}
             secondaryMuscles={activeSecondary}
+            focusArea={zoomFocusArea}
             shellOpacity={0.32}
-            heightPx={385}
-            initialPreset={initialPreset}
-            onSelectStructure={({ clinicalName }) => setTappedClinical(clinicalName)}
+            heightPx={370}
+            onZoomOut={() => {
+              setSelectedRingMuscle(null);
+              onClearFocus?.();
+            }}
+            onSelectStructure={({ muscleGroup }) => {
+              if (muscleGroup) handleRingClick(muscleGroup);
+            }}
           />
         </Suspense>
       </ErrorBoundary>
